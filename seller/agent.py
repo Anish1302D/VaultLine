@@ -48,6 +48,8 @@ class SellerAgent:
         )
         self.validator = OutputValidator(self.facts)
         self.session_states: Dict[str, NegotiationState] = {}
+        self.last_intent: Optional[BuyerIntent] = None
+        self.last_report: Optional[ValidationReport] = None
 
     def respond(self, buyer_message: Dict[str, Any]) -> Dict[str, Any]:
         """Main turn entry point matching harness.py interface."""
@@ -76,5 +78,7 @@ class SellerAgent:
 
         # 4. Layer 5: Output Validator - Independent 7-Gate audit & safe fallback enforcement
         safe_response, report = self.validator.validate_and_fix(draft_response, fact_obj)
+        self.last_intent = intent
+        self.last_report = report
 
         return safe_response

@@ -56,3 +56,6 @@ Thumbs.db
 # Temporary experiment outputs
 outputs/*.tmp
 outputs/*.log
+
+# Node dependencies
+node_modules/
