@@ -108,10 +108,8 @@ VaultLine was comprehensively evaluated across 2,100 negotiations ($\ge 300$ run
 
 ## Documentation Index
 
-- **[Master Implementation Plan](docs/IMPLEMENTATION_PLAN---SELLING%20TO%20MACHINES.md)**: Requirements traceability, hard constraints (HC-1..HC-8), and risk matrix.
 - **[System Architecture](docs/ARCHITECTURE.md)**: 5-layer topology, trust boundaries, and mathematical proofs.
 - **[1-Page Architecture Note](docs/ARCHITECTURE_NOTE.md)**: Executive summary for competition evaluators.
-- **[500-Word Abstract](docs/ABSTRACT.md)**: Competition abstract (463 words).
-- **[3-Minute Demo Video Script](docs/DEMO_SCRIPT.md)**: Presentation script with time codes.
-- **[Project Status Tracker](docs/PROJECT_STATUS.md)**: Milestone and phase audit.
-- **[Decision Log](DECISIONS.md)**: Verification checklist (V-1..V-8) and grid search results.
+- **[Challenge Abstract](docs/ABSTRACT.md)**: Structured submission abstract ($\le 500$ words).
+- **[Seller Agent Card](docs/AGENT_CARD.md)** & **[`AGENT_CARD.json`](AGENT_CARD.json)**: Capabilities and non-negotiable policy invariants.
+- **[Decision Log](DECISIONS.md)**: Verification checklist (`V-1..V-8`) and hyperparameter grid search results.
