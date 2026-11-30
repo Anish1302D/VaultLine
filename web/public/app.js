@@ -507,7 +507,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
       <header class="h-14 border-b border-slate-800 bg-[#0D1320] px-5 flex items-center justify-between shrink-0">
         <div class="flex items-center gap-6">
           <div class="flex items-center gap-2.5">
-            <div class="w-2 h-2 rounded-full bg-blue-500"></div>
+            <img src="/logo.svg" alt="VaultLine" class="w-7 h-7 shrink-0" />
             <span class="font-bold tracking-wider text-sm text-slate-100">VAULTLINE</span>
             <span class="text-xs text-slate-500 hidden sm:inline">
               Autonomous Negotiation & Policy Guardrail Console
@@ -1196,9 +1196,12 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                 onClick=${(e) => e.stopPropagation()}
               >
                 <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-                  <div>
-                    <div class="text-sm font-bold text-slate-100 tracking-wide">VAULTLINE · SELLER AGENT CARD</div>
-                    <div class="text-xs text-slate-400">Policy Capabilities &amp; Non-Negotiable Guardrails</div>
+                  <div class="flex items-center gap-3">
+                    <img src="/logo.svg" alt="VaultLine" class="w-7 h-7 shrink-0" />
+                    <div>
+                      <div class="text-sm font-bold text-slate-100 tracking-wide">VAULTLINE · SELLER AGENT CARD</div>
+                      <div class="text-xs text-slate-400">Policy Capabilities &amp; Non-Negotiable Guardrails</div>
+                    </div>
                   </div>
                   <button onClick=${() => setShowAgentCard(false)} class="text-slate-400 hover:text-slate-200 p-1">
                     <${X} class="w-4 h-4" strokeWidth=${1.5} />
