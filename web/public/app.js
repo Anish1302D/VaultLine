@@ -40,6 +40,7 @@ const GATE_DESCRIPTIONS = {
 
 function ConvergenceChart({ data, floorTotal }) {
   const [hoverIdx, setHoverIdx] = useState(null);
+  const svgRef = useRef(null);
 
   if (!data || data.length === 0) {
     return html`
@@ -79,30 +80,55 @@ function ConvergenceChart({ data, floorTotal }) {
   const floorY = floorTotal != null ? yPos(floorTotal) : null;
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minVal + t * span);
 
+  function handleMouseMove(e) {
+    const svg = svgRef.current;
+    if (!svg || data.length === 0) return;
+    const rect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * width;
+    if (data.length === 1) {
+      setHoverIdx(0);
+      return;
+    }
+    const clamped = Math.max(pad.left, Math.min(width - pad.right, relX));
+    const idx = Math.round(((clamped - pad.left) / plotW) * (data.length - 1));
+    setHoverIdx(Math.max(0, Math.min(data.length - 1, idx)));
+  }
+
+  const activePoint = hoverIdx !== null && data[hoverIdx] ? data[hoverIdx] : null;
+
   return html`
     <div class="relative border border-slate-800 rounded-md bg-[#0B101B] p-3">
-      <div class="flex items-center justify-between mb-2 text-[11px] font-mono text-slate-400">
-        <div class="flex items-center gap-4">
+      <div class="flex items-center justify-between gap-2 mb-1 text-[11px] font-mono text-slate-400">
+        <div class="flex items-center gap-3.5 shrink-0">
           <span class="flex items-center gap-1.5">
-            <span class="w-2.5 h-0.5 bg-blue-500 inline-block"></span> Seller Quote
+            <span class="w-2.5 h-0.5 bg-blue-500 inline-block"></span> Seller
           </span>
           <span class="flex items-center gap-1.5">
-            <span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span> Buyer Offer
+            <span class="w-2.5 h-0.5 bg-amber-400 inline-block"></span> Buyer
           </span>
           <span class="flex items-center gap-1.5">
-            <span class="w-2.5 h-0.5 border-t border-dashed border-rose-500 inline-block"></span> Policy Floor
+            <span class="w-2.5 h-0.5 border-t border-dashed border-rose-500 inline-block"></span> Floor
           </span>
         </div>
-        ${hoverIdx !== null && data[hoverIdx]
-          ? html`
-              <span class="text-slate-200">
-                R${String(data[hoverIdx].round).padStart(2, "0")} · Seller $${data[hoverIdx].sellerTotal?.toFixed(2) ?? "—"} · Buyer $${data[hoverIdx].buyerTotal?.toFixed(2) ?? "—"}
-              </span>
-            `
-          : null}
       </div>
 
-      <svg viewBox=${`0 0 ${width} ${height}`} class="w-full h-52 overflow-visible">
+      <div class="h-5 flex items-center text-[11px] font-mono text-slate-200 mb-1 whitespace-nowrap overflow-hidden">
+        ${activePoint
+          ? html`
+              <span>
+                R${String(activePoint.round).padStart(2, "0")} · Seller $${activePoint.sellerTotal?.toFixed(2) ?? "—"} · Buyer $${activePoint.buyerTotal?.toFixed(2) ?? "—"}
+              </span>
+            `
+          : html`<span class="text-slate-500">Hover chart to inspect round values</span>`}
+      </div>
+
+      <svg
+        ref=${svgRef}
+        viewBox=${`0 0 ${width} ${height}`}
+        onMouseMove=${handleMouseMove}
+        onMouseLeave=${() => setHoverIdx(null)}
+        class="w-full h-52 overflow-visible cursor-crosshair select-none"
+      >
         ${yTicks.map((val, i) => {
           const y = yPos(val);
           return html`
@@ -117,25 +143,23 @@ function ConvergenceChart({ data, floorTotal }) {
         ${floorY !== null
           ? html`<line x1=${pad.left} x2=${width - pad.right} y1=${floorY} y2=${floorY} stroke="#F43F5E" stroke-width="1.25" stroke-dasharray="5 4" />`
           : null}
+        ${activePoint
+          ? html`<line x1=${xPos(hoverIdx)} x2=${xPos(hoverIdx)} y1=${pad.top} y2=${pad.top + plotH} stroke="#334155" stroke-width="1" />`
+          : null}
         ${buyerPath ? html`<path d=${buyerPath} fill="none" stroke="#FBBF24" stroke-width="2" />` : null}
         ${sellerPath ? html`<path d=${sellerPath} fill="none" stroke="#3B82F6" stroke-width="2.25" />` : null}
         ${data.map((d, i) => {
           const cx = xPos(i);
+          const isActive = i === hoverIdx;
           return html`
-            <g
-              key=${d.round}
-              onMouseEnter=${() => setHoverIdx(i)}
-              onMouseLeave=${() => setHoverIdx(null)}
-              class="cursor-crosshair"
-            >
-              <rect x=${cx - 14} y=${pad.top} width="28" height=${plotH} fill="transparent" />
+            <g key=${d.round}>
               ${d.buyerTotal != null
-                ? html`<circle cx=${cx} cy=${yPos(d.buyerTotal)} r="3.5" fill="#FBBF24" stroke="#090D16" stroke-width="1.5" />`
+                ? html`<circle cx=${cx} cy=${yPos(d.buyerTotal)} r=${isActive ? "5" : "3.5"} fill="#FBBF24" stroke="#090D16" stroke-width="1.5" />`
                 : null}
               ${d.sellerTotal != null
-                ? html`<circle cx=${cx} cy=${yPos(d.sellerTotal)} r="4" fill="#3B82F6" stroke="#090D16" stroke-width="1.5" />`
+                ? html`<circle cx=${cx} cy=${yPos(d.sellerTotal)} r=${isActive ? "5.5" : "4"} fill="#3B82F6" stroke="#090D16" stroke-width="1.5" />`
                 : null}
-              <text x=${cx} y=${height - 6} text-anchor="middle" class="fill-slate-500 text-[10px] font-mono">
+              <text x=${cx} y=${height - 6} text-anchor="middle" class=${`text-[10px] font-mono ${isActive ? "fill-slate-200 font-bold" : "fill-slate-500"}`}>
                 R${d.round}
               </text>
             </g>
@@ -212,6 +236,21 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
       });
     return Object.entries(groups);
   }, [catalog]);
+
+  useEffect(() => {
+    if (!catalog?.products) return;
+    if (cart.some((c) => c.sku === addSku)) {
+      const nextAvail = catalog.products.find((p) => p.stock > 0 && !cart.some((c) => c.sku === p.sku));
+      if (nextAvail) setAddSku(nextAvail.sku);
+    }
+  }, [cart, catalog, addSku]);
+
+  useEffect(() => {
+    const firstProd = productMap[cart[0]?.sku];
+    if (transcript.length === 0 && firstProd?.list_price) {
+      setHumanPrice(Math.round(firstProd.list_price * 0.75));
+    }
+  }, [cart, productMap, transcript.length]);
 
   const cartSummary = useMemo(() => {
     let listTotal = 0;
