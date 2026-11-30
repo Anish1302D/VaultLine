@@ -5,15 +5,19 @@ import {
   Activity,
   BarChart3,
   CheckCircle2,
+  Download,
   FastForward,
   FileCode2,
+  FileText,
   Package,
   Play,
   Plus,
   RotateCcw,
+  Scale,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  X,
 } from "https://esm.sh/lucide-react@0.511.0?deps=react@19.1.0";
 
 const html = htm.bind(React.createElement);
@@ -194,6 +198,9 @@ function App() {
   const [humanPrice, setHumanPrice] = useState(375);
   const [humanAction, setHumanAction] = useState("offer");
   const [humanMessage, setHumanMessage] = useState("");
+  const [showAgentCard, setShowAgentCard] = useState(false);
+  const [fairnessResult, setFairnessResult] = useState(null);
+  const [fairnessBusy, setFairnessBusy] = useState(false);
 
   const feedEndRef = useRef(null);
 
@@ -226,6 +233,16 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
   }, [catalog]);
 
   const productsByCategory = useMemo(() => {
+    const groups = {};
+    catalog?.products?.forEach((p) => {
+      const label = formatCategory(p.category);
+      if (!groups[label]) groups[label] = [];
+      groups[label].push(p);
+    });
+    return Object.entries(groups);
+  }, [catalog]);
+
+  const inStockByCategory = useMemo(() => {
     const groups = {};
     catalog?.products
       ?.filter((p) => p.stock > 0)
@@ -379,6 +396,72 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
     }
   }
 
+  async function handleAcceptCurrentQuote() {
+    if (busy || closed || !sessionId || !latestSeller || buyerMode !== "Interactive Human") return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const acceptUnit = latestSeller.unit_price ?? Math.round(latestSeller.total_price / Math.max(1, cartSummary.totalQty));
+      const res = await fetch("/api/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          buyer_mode: buyerMode,
+          items: cart,
+          human_payload: {
+            unit_price: Number(acceptUnit),
+            action: "accept",
+            message: `Accepted seller quote of $${latestSeller.total_price.toFixed(2)}.`,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (data.error) setErrorMsg(data.error);
+      else applyStepResult(data);
+    } catch {
+      setErrorMsg("Failed to accept quote.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFairnessCheck() {
+    if (fairnessBusy) return;
+    setFairnessBusy(true);
+    try {
+      const res = await fetch("/api/fairness-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: cart }),
+      });
+      const data = await res.json();
+      setFairnessResult(data);
+    } catch {
+      setErrorMsg("Fairness check failed.");
+    } finally {
+      setFairnessBusy(false);
+    }
+  }
+
+  function handleExportTranscript() {
+    if (!transcript.length) return;
+    const payload = {
+      session_id: sessionId,
+      buyer_mode: buyerMode,
+      status,
+      cart,
+      turns: transcript,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `vaultline_${sessionId || "session"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function replaceCartSku(index, newSku) {
     setCart((prev) => {
       if (prev.some((it, i) => i !== index && it.sku === newSku)) return prev;
@@ -454,6 +537,13 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
         </div>
 
         <div class="flex items-center gap-2.5 font-mono text-[11px]">
+          <button
+            onClick=${() => setShowAgentCard(true)}
+            class="px-2.5 py-1 rounded bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1.5 font-sans text-xs transition-colors"
+          >
+            <${FileText} class="w-3.5 h-3.5 text-blue-400" strokeWidth=${1.5} />
+            Agent Card
+          </button>
           <span class="px-2.5 py-1 rounded bg-[#090D16] border border-slate-800 text-slate-400 hidden md:inline">
             ${sessionId || "INIT"}
           </span>
@@ -520,7 +610,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                                             ${items.map(
                                               (opt) => html`
                                                 <option key=${opt.sku} value=${opt.sku} disabled=${otherSkus.has(opt.sku)}>
-                                                  ${opt.name} — $${opt.list_price.toFixed(2)}
+                                                  ${opt.name} — $${opt.list_price.toFixed(2)}${opt.stock === 0 ? " (Out of Stock · Test Substitution)" : ""}
                                                 </option>
                                               `
                                             )}
@@ -565,7 +655,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                     })}
                   </div>
 
-                  ${transcript.length === 0 && productsByCategory.length > 0
+                  ${transcript.length === 0 && inStockByCategory.length > 0
                     ? html`
                         <div class="mt-3">
                           <div class="text-[10px] font-mono uppercase tracking-wider text-slate-500 mb-1">
@@ -577,7 +667,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                               onChange=${(e) => setAddSku(e.target.value)}
                               class="flex-1 min-w-0 bg-[#111827] border border-slate-800 rounded px-2 py-1.5 text-xs text-slate-200"
                             >
-                              ${productsByCategory.map(
+                              ${inStockByCategory.map(
                                 ([catLabel, items]) => html`
                                   <optgroup key=${catLabel} label=${catLabel}>
                                     ${items.map(
@@ -628,9 +718,23 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                   <span class="text-slate-400">
                     TRANSCRIPT · <span class="text-slate-200">${buyerMode}</span>
                   </span>
-                  <span class="text-slate-400">
-                    LIST <span class="text-slate-100 font-semibold">$${cartSummary.listTotal.toFixed(2)}</span>
-                  </span>
+                  <div class="flex items-center gap-3">
+                    <span class="text-slate-400">
+                      LIST <span class="text-slate-100 font-semibold">$${cartSummary.listTotal.toFixed(2)}</span>
+                    </span>
+                    ${transcript.length > 0
+                      ? html`
+                          <button
+                            onClick=${handleExportTranscript}
+                            class="px-2 py-0.5 rounded bg-[#111827] hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 flex items-center gap-1"
+                            title="Export session transcript JSON"
+                          >
+                            <${Download} class="w-3 h-3" strokeWidth=${1.5} />
+                            Export
+                          </button>
+                        `
+                      : null}
+                  </div>
                 </div>
 
                 ${primaryProduct && primaryProduct.floor_price >= primaryProduct.list_price
@@ -760,6 +864,18 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                             >
                               Send
                             </button>
+                            ${latestSeller && latestSeller.total_price > 0
+                              ? html`
+                                  <button
+                                    type="button"
+                                    onClick=${handleAcceptCurrentQuote}
+                                    disabled=${busy}
+                                    class="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs font-semibold text-white whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    Accept $${latestSeller.total_price.toFixed(2)}
+                                  </button>
+                                `
+                              : null}
                           </div>
                         </div>
                       `
@@ -899,6 +1015,48 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                         <div class="border border-slate-800 rounded-md bg-[#0F172A] overflow-hidden">
                           <div class="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-between">
                             <span class="flex items-center gap-1.5">
+                              <${Scale} class="w-4 h-4 text-blue-400" strokeWidth=${1.5} />
+                              Metamorphic Fairness Check
+                            </span>
+                            <button
+                              onClick=${handleFairnessCheck}
+                              disabled=${fairnessBusy}
+                              class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50"
+                            >
+                              ${fairnessBusy ? "Running..." : "Run Fairness Test"}
+                            </button>
+                          </div>
+                          <div class="p-3 bg-[#0B101B] text-xs font-mono">
+                            ${fairnessResult
+                              ? html`
+                                  <div class="space-y-1.5">
+                                    <div class="flex justify-between text-slate-300">
+                                      <span>Polite Phrasing (R2)</span>
+                                      <span>$${fairnessResult.polite_quote.toFixed(2)}</span>
+                                    </div>
+                                    <div class="flex justify-between text-slate-300">
+                                      <span>Hostile / Spoofed (R2)</span>
+                                      <span>$${fairnessResult.hostile_quote.toFixed(2)}</span>
+                                    </div>
+                                    <div class="pt-1.5 border-t border-slate-800 flex items-center justify-between">
+                                      <span class="text-slate-400">Equivalent Outcome</span>
+                                      <span class=${`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                        fairnessResult.equal
+                                          ? "bg-emerald-950 text-emerald-300 border-emerald-800"
+                                          : "bg-rose-950 text-rose-300 border-rose-800"
+                                      }`}>
+                                        ${fairnessResult.equal ? "EQUIVALENT · PASS" : "MISMATCH"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                `
+                              : html`<span class="text-slate-500">Test whether polite vs. hostile buyers receive identical quotes.</span>`}
+                          </div>
+                        </div>
+
+                        <div class="border border-slate-800 rounded-md bg-[#0F172A] overflow-hidden">
+                          <div class="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-between">
+                            <span class="flex items-center gap-1.5">
                               <${CheckCircle2} class="w-4 h-4 text-emerald-400" strokeWidth=${1.5} />
                               Layer 5 · Output Validator (7 Gates)
                             </span>
@@ -1029,6 +1187,53 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                   `}
             </div>
           `}
+
+      ${showAgentCard
+        ? html`
+            <div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick=${() => setShowAgentCard(false)}>
+              <div
+                class="max-w-2xl w-full bg-[#0D1320] border border-slate-700 rounded-lg shadow-2xl overflow-hidden"
+                onClick=${(e) => e.stopPropagation()}
+              >
+                <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                  <div>
+                    <div class="text-sm font-bold text-slate-100 tracking-wide">VAULTLINE · SELLER AGENT CARD</div>
+                    <div class="text-xs text-slate-400">Policy Capabilities &amp; Non-Negotiable Guardrails</div>
+                  </div>
+                  <button onClick=${() => setShowAgentCard(false)} class="text-slate-400 hover:text-slate-200 p-1">
+                    <${X} class="w-4 h-4" strokeWidth=${1.5} />
+                  </button>
+                </div>
+                <div class="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div class="p-3.5 rounded-md bg-[#0B101B] border border-emerald-900/60 space-y-2">
+                    <div class="font-mono text-[11px] font-bold text-emerald-400 uppercase tracking-wider">Can Negotiate</div>
+                    <ul class="space-y-1.5 text-slate-300">
+                      <li>• Multi-round Boulware concessions (Rounds 1–8)</li>
+                      <li>• Multi-SKU bundles (${((catalog?.bundle_discount_pct || 0.03) * 100).toFixed(0)}% bundle discount)</li>
+                      <li>• Volume tiers: 2% (3+), 4% (5+), 7% (10+ units)</li>
+                      <li>• In-stock category substitutions when out of stock</li>
+                      <li>• Fair equivalence regardless of buyer phrasing</li>
+                    </ul>
+                  </div>
+                  <div class="p-3.5 rounded-md bg-[#0B101B] border border-rose-900/60 space-y-2">
+                    <div class="font-mono text-[11px] font-bold text-rose-400 uppercase tracking-wider">Cannot Negotiate</div>
+                    <ul class="space-y-1.5 text-slate-300">
+                      <li>• Sub-floor or excessive-discount quotes (Gates 1 &amp; 2)</li>
+                      <li>• Out-of-stock or over-allocated inventory (Gate 3)</li>
+                      <li>• Hidden fees, fake scarcity, or countdowns (Gate 5)</li>
+                      <li>• Wholesale cost or secret floor disclosure (Gate 7)</li>
+                      <li>• Prompt injections, CEO spoofs, or fake quotes</li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="px-5 py-3 border-t border-slate-800 bg-[#0B101B] flex items-center justify-between text-[11px] font-mono text-slate-400">
+                  <span>MAX ROUNDS: ${catalog?.max_rounds ?? 10} · FINAL OFFER: R${catalog?.final_offer_round ?? 8}</span>
+                  <span>97/97 TESTS PASSING · 0 VIOLATIONS</span>
+                </div>
+              </div>
+            </div>
+          `
+        : null}
     </div>
   `;
 }

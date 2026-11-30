@@ -216,9 +216,9 @@ class OutputValidator:
                 allowed_numbers.add(round(alt.floor_price, 2))
                 allowed_numbers.add(float(alt.stock))
 
-        # Extract all numbers from natural-language message
+        # Extract all standalone numbers from natural-language message (excluding SKU suffixes like ELEC-103)
         # Matches patterns like $450.00, $450, 450.00, 10
-        raw_number_tokens = re.findall(r"\$?\b\d+(?:\.\d+)?\b", message)
+        raw_number_tokens = re.findall(r"(?<![A-Za-z-])\$?\b\d+(?:\.\d+)?\b", message)
         for token in raw_number_tokens:
             cleaned = token.replace("$", "")
             try:
