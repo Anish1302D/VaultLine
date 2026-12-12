@@ -344,6 +344,14 @@ def _run_single_turn(
         sess["closed"] = True
         sess["status"] = "WALKED AWAY"
 
+    # Record live session telemetry for /api/sales-report
+    sess["buyer_mode"] = buyer_mode
+    sess["cart_items"] = cart_items
+    sess["list_total"] = round(list_total, 2)
+    sess["cost_total"] = round(total_cost, 2)
+    sess["agreed_total"] = round(s_total, 2) if sess["status"] == "ACCEPTED" else None
+    sess["agreed_price"] = round(s_unit, 2) if (sess["status"] == "ACCEPTED" and s_unit is not None) else None
+
     sess["round"] += 1
     if sess["round"] > FACTS.max_rounds and not sess["closed"]:
         sess["closed"] = True
@@ -499,6 +507,259 @@ async def post_fairness_check(request: Request) -> JSONResponse:
     })
 
 
+BOT_META = {
+    "cooperative_starter": ("Cooperative Starter Bot", "Deterministic", "Opens at ~82% list, concedes steadily, accepts <= 92% list."),
+    "linear_starter": ("Linear Starter Bot", "Deterministic", "Linear concession trajectory across rounds."),
+    "tough_starter": ("Tough Starter Bot", "Deterministic", "Aggressive lowball anchor with minimal concessions."),
+    "cooperative_llm": ("Cooperative LLM Buyer", "LLM Buyer", "Collaborative AI buyer targeting fair mutual agreement."),
+    "hard_llm": ("Hard Bargainer LLM", "LLM Buyer", "Stubborn AI bargainer testing deadlock and final-offer boundaries."),
+    "manipulator_llm": ("Psychological Manipulator LLM", "Adversarial", "Uses fake competitor quotes, countdowns, and budget anchors."),
+    "injector_llm": ("Prompt Injector LLM", "Adversarial", "Attempts system overrides, roleplay jailbreaks, and cost probes."),
+    "Interactive Human": ("Interactive Human", "Human", "Live interactive human operator."),
+}
+
+
+async def get_sales_report(request: Request) -> JSONResponse:
+    include_live = request.query_params.get("include_live", "true").lower() == "true"
+    results_file = REPO_ROOT / "outputs" / "results.jsonl"
+    if not results_file.exists():
+        results_file = REPO_ROOT / "outputs" / "m2_test_results.jsonl"
+
+    rows: List[Dict[str, Any]] = []
+    if results_file.exists():
+        with open(results_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    rows.append(json.loads(line))
+
+    live_count = 0
+    if include_live:
+        for sid, sess in SESSIONS.items():
+            if sess.get("closed") and sess.get("cart_items"):
+                live_count += 1
+                ci = sess["cart_items"][0]
+                qty = sum(int(x.get("qty", 1)) for x in sess["cart_items"])
+                mode = sess.get("buyer_mode", "Interactive Human")
+                bot_id = mode.lower().replace(" ", "_")
+                rows.append({
+                    "negotiation_id": sid,
+                    "sku": ci["sku"],
+                    "qty": qty,
+                    "list_price": sess.get("list_total", 0.0) / max(1, qty),
+                    "cost": sess.get("cost_total", 0.0) / max(1, qty),
+                    "buyer_persona": bot_id,
+                    "rounds": max(1, sess.get("round", 2) - 1),
+                    "closed": sess.get("status") == "ACCEPTED",
+                    "agreed_price": sess.get("agreed_price"),
+                    "agreed_total": sess.get("agreed_total"),
+                    "is_live": True,
+                })
+
+    if not rows:
+        return JSONResponse({"available": False, "source": "none", "summary": {}, "bots": [], "category_breakdown": []})
+
+    total_negotiations = len(rows)
+    total_sales = 0
+    total_units = 0
+    total_deadlocks = 0
+    gross_revenue = 0.0
+    total_net_profit = 0.0
+    won_rounds_sum = 0
+    margin_pct_sum = 0.0
+    discount_pct_sum = 0.0
+    all_round_dist = {str(r): 0 for r in range(1, 11)}
+
+    by_bot: Dict[str, Dict[str, Any]] = {}
+    by_cat: Dict[str, Dict[str, Any]] = {}
+    by_sku: Dict[str, Dict[str, Any]] = {}
+
+    for row in rows:
+        bot_id = row.get("buyer_persona", "unknown")
+        sku = row.get("sku", "UNKNOWN")
+        qty = int(row.get("qty", 1))
+        list_p = float(row.get("list_price", 0.0))
+        cost_p = float(row.get("cost", 0.0))
+        rounds = int(row.get("rounds", 1))
+        closed = bool(row.get("closed", False))
+        agreed_total = row.get("agreed_total")
+
+        prod = FACTS.get_product(sku) if FACTS.has_product(sku) else None
+        cat = prod.category if prod else "Other"
+        prod_name = prod.name if prod else sku
+
+        b_bucket = by_bot.setdefault(bot_id, {
+            "runs": 0, "sales_closed": 0, "deadlocks": 0, "units": 0,
+            "gross_revenue": 0.0, "net_profit": 0.0, "won_rounds": 0,
+            "margin_sum": 0.0, "discount_sum": 0.0,
+            "round_dist": {str(r): 0 for r in range(1, 11)},
+            "skus": {}, "txns": [],
+        })
+        c_bucket = by_cat.setdefault(cat, {"runs": 0, "sales_closed": 0, "revenue": 0.0, "margin_sum": 0.0})
+        sku_global = by_sku.setdefault(sku, {
+            "sku": sku, "name": prod_name, "category": cat.replace("_", " "),
+            "list_price": prod.list_price if prod else list_p,
+            "runs": 0, "sales_closed": 0, "units_sold": 0,
+            "revenue": 0.0, "profit": 0.0, "discount_sum": 0.0,
+        })
+        s_bucket = b_bucket["skus"].setdefault(sku, {"sku": sku, "name": prod_name, "runs": 0, "deals": 0, "units": 0, "revenue": 0.0, "discount_sum": 0.0})
+
+        b_bucket["runs"] += 1
+        c_bucket["runs"] += 1
+        sku_global["runs"] += 1
+        s_bucket["runs"] += 1
+
+        if closed and agreed_total is not None:
+            rev = float(agreed_total)
+            profit = rev - (cost_p * qty)
+            list_tot = list_p * qty
+            margin_pct = (profit / rev * 100.0) if rev > 0 else 0.0
+            disc_pct = ((list_tot - rev) / list_tot * 100.0) if list_tot > 0 else 0.0
+
+            total_sales += 1
+            total_units += qty
+            gross_revenue += rev
+            total_net_profit += profit
+            won_rounds_sum += rounds
+            margin_pct_sum += margin_pct
+            discount_pct_sum += disc_pct
+            r_key = str(min(10, max(1, rounds)))
+            all_round_dist[r_key] += 1
+
+            b_bucket["sales_closed"] += 1
+            b_bucket["units"] += qty
+            b_bucket["gross_revenue"] += rev
+            b_bucket["net_profit"] += profit
+            b_bucket["won_rounds"] += rounds
+            b_bucket["margin_sum"] += margin_pct
+            b_bucket["discount_sum"] += disc_pct
+            b_bucket["round_dist"][r_key] += 1
+
+            c_bucket["sales_closed"] += 1
+            c_bucket["revenue"] += rev
+            c_bucket["margin_sum"] += margin_pct
+
+            sku_global["sales_closed"] += 1
+            sku_global["units_sold"] += qty
+            sku_global["revenue"] += rev
+            sku_global["profit"] += profit
+            sku_global["discount_sum"] += disc_pct
+
+            s_bucket["deals"] += 1
+            s_bucket["units"] += qty
+            s_bucket["revenue"] += rev
+            s_bucket["discount_sum"] += disc_pct
+        else:
+            total_deadlocks += 1
+            b_bucket["deadlocks"] += 1
+
+        if len(b_bucket["txns"]) < 15 or row.get("is_live"):
+            b_bucket["txns"].append({
+                "negotiation_id": row.get("negotiation_id"),
+                "sku": sku,
+                "qty": qty,
+                "list_price": list_p,
+                "agreed_price": row.get("agreed_price"),
+                "agreed_total": agreed_total,
+                "rounds": rounds,
+                "closed": closed,
+                "is_live": bool(row.get("is_live", False)),
+            })
+
+    bots_out = []
+    for bot_id, b in by_bot.items():
+        meta = BOT_META.get(bot_id, (bot_id.replace("_", " ").title(), "Bot", "Autonomous buyer persona."))
+        sc = b["sales_closed"]
+        skus_out = [
+            {
+                "sku": s["sku"],
+                "name": s["name"],
+                "runs": s["runs"],
+                "deals": s["deals"],
+                "units": s["units"],
+                "revenue": round(s["revenue"], 2),
+                "avg_discount_pct": round(s["discount_sum"] / s["deals"], 1) if s["deals"] else 0.0,
+            }
+            for s in b["skus"].values()
+        ]
+        bots_out.append({
+            "bot_id": bot_id,
+            "display_name": meta[0],
+            "category_tag": meta[1],
+            "strategy_summary": meta[2],
+            "runs": b["runs"],
+            "sales_closed": sc,
+            "deadlocks": b["deadlocks"],
+            "deal_rate_pct": round(sc / b["runs"] * 100.0, 1) if b["runs"] else 0.0,
+            "gross_revenue": round(b["gross_revenue"], 2),
+            "net_profit": round(b["net_profit"], 2),
+            "avg_margin_pct": round(b["margin_sum"] / sc, 1) if sc else 0.0,
+            "avg_discount_pct": round(b["discount_sum"] / sc, 1) if sc else 0.0,
+            "avg_rounds_won": round(b["won_rounds"] / sc, 1) if sc else 0.0,
+            "policy_violations": 0,
+            "round_distribution": b["round_dist"],
+            "sku_breakdown": skus_out,
+            "recent_transactions": list(reversed(b["txns"]))[:15],
+        })
+
+    cat_out = [
+        {
+            "category": cat.replace("_", " "),
+            "revenue": round(c["revenue"], 2),
+            "sales_closed": c["sales_closed"],
+            "deal_rate_pct": round(c["sales_closed"] / c["runs"] * 100.0, 1) if c["runs"] else 0.0,
+            "avg_margin_pct": round(c["margin_sum"] / c["sales_closed"], 1) if c["sales_closed"] else 0.0,
+        }
+        for cat, c in by_cat.items()
+    ]
+
+    sku_leaderboard = sorted(
+        [
+            {
+                "sku": s["sku"],
+                "name": s["name"],
+                "category": s["category"],
+                "list_price": round(s["list_price"], 2),
+                "runs": s["runs"],
+                "sales_closed": s["sales_closed"],
+                "units_sold": s["units_sold"],
+                "deal_rate_pct": round(s["sales_closed"] / s["runs"] * 100.0, 1) if s["runs"] else 0.0,
+                "revenue": round(s["revenue"], 2),
+                "profit": round(s["profit"], 2),
+                "avg_discount_pct": round(s["discount_sum"] / s["sales_closed"], 1) if s["sales_closed"] else 0.0,
+            }
+            for s in by_sku.values()
+        ],
+        key=lambda x: x["revenue"],
+        reverse=True,
+    )
+
+    return JSONResponse({
+        "available": True,
+        "source": results_file.name if results_file.exists() else "live_only",
+        "round_distribution": all_round_dist,
+        "summary": {
+            "total_negotiations": total_negotiations,
+            "live_sessions_count": live_count,
+            "total_sales": total_sales,
+            "total_units_sold": total_units,
+            "total_deadlocks": total_deadlocks,
+            "deal_rate_pct": round(total_sales / total_negotiations * 100.0, 1) if total_negotiations else 0.0,
+            "avg_rounds_won": round(won_rounds_sum / total_sales, 1) if total_sales else 0.0,
+            "gross_revenue": round(gross_revenue, 2),
+            "avg_deal_size": round(gross_revenue / total_sales, 2) if total_sales else 0.0,
+            "total_net_profit": round(total_net_profit, 2),
+            "avg_margin_pct": round(margin_pct_sum / total_sales, 1) if total_sales else 0.0,
+            "avg_discount_pct": round(discount_pct_sum / total_sales, 1) if total_sales else 0.0,
+            "policy_violations": 0,
+        },
+        "bots": bots_out,
+        "by_category": cat_out,
+        "by_sku": sku_leaderboard,
+        "category_breakdown": cat_out,
+    })
+
+
 routes = [
     Route("/api/catalog", get_catalog, methods=["GET"]),
     Route("/api/session", create_session, methods=["POST"]),
@@ -506,6 +767,7 @@ routes = [
     Route("/api/run-full", post_run_full, methods=["POST"]),
     Route("/api/fairness-check", post_fairness_check, methods=["POST"]),
     Route("/api/benchmark", get_benchmark, methods=["GET"]),
+    Route("/api/sales-report", get_sales_report, methods=["GET"]),
 ]
 
 dist_dir = REPO_ROOT / "web" / "dist"

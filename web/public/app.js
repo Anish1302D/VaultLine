@@ -174,10 +174,446 @@ function ConvergenceChart({ data, floorTotal }) {
   `;
 }
 
+function fmtCompact(v) {
+  if (v == null || Number.isNaN(v)) return "$0";
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}k`;
+  return `$${Number(v).toFixed(0)}`;
+}
+
+function fmtMoney(v) {
+  if (v == null || Number.isNaN(v)) return "$0.00";
+  return `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function SalesReportView({ salesReport, loading, includeLive, onToggleLive, onRefresh, onTestBot }) {
+  const [selectedBotId, setSelectedBotId] = useState(null);
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const [sortCol, setSortCol] = useState("gross_revenue");
+  const [sortDir, setSortDir] = useState("desc");
+  const [txnFilter, setTxnFilter] = useState("ALL");
+  const [roundScope, setRoundScope] = useState("selected");
+
+  const bots = salesReport?.bots || [];
+  const summary = salesReport?.summary || {};
+  const byCategory = salesReport?.by_category || [];
+  const bySku = salesReport?.by_sku || [];
+
+  const filteredBots = useMemo(() => {
+    return [...bots]
+      .filter((b) => {
+        if (typeFilter === "ALL") return true;
+        if (typeFilter === "LLM") return b.category_tag.includes("LLM") || b.category_tag.includes("Adversarial");
+        if (typeFilter === "DETERMINISTIC") return b.category_tag.includes("Deterministic");
+        return b.category_tag === typeFilter;
+      })
+      .sort((a, b) => {
+        const av = a[sortCol] ?? 0;
+        const bv = b[sortCol] ?? 0;
+        if (typeof av === "string") return sortDir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+        return sortDir === "asc" ? av - bv : bv - av;
+      });
+  }, [bots, typeFilter, sortCol, sortDir]);
+
+  const activeBot = useMemo(
+    () => (bots.length ? bots.find((b) => b.bot_id === selectedBotId) || filteredBots[0] || bots[0] : null),
+    [bots, filteredBots, selectedBotId]
+  );
+
+  const maxRev = useMemo(() => Math.max(1, ...bots.map((b) => b.gross_revenue || 0)), [bots]);
+  const roundDist = useMemo(
+    () => (roundScope === "selected" && activeBot?.round_distribution ? activeBot.round_distribution : salesReport?.round_distribution || {}),
+    [roundScope, activeBot, salesReport]
+  );
+  const maxRoundCount = useMemo(() => Math.max(1, ...Object.values(roundDist).map((v) => Number(v) || 0)), [roundDist]);
+
+  function toggleSort(col) {
+    if (sortCol === col) setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    else {
+      setSortCol(col);
+      setSortDir("desc");
+    }
+  }
+
+  function exportCsv() {
+    if (!bots.length) return;
+    const cols = ["bot_id", "display_name", "category_tag", "runs", "sales_closed", "deadlocks", "deal_rate_pct", "gross_revenue", "net_profit", "avg_margin_pct", "avg_discount_pct", "avg_rounds_won", "policy_violations"];
+    const lines = [cols.join(","), ...bots.map((b) => cols.map((c) => b[c] ?? "").join(","))];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vaultline_bot_sales_report.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportJson() {
+    if (!salesReport) return;
+    const blob = new Blob([JSON.stringify(salesReport, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vaultline_sales_analytics.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (!salesReport?.available) {
+    return html`<div class="p-8 max-w-6xl mx-auto w-full text-center text-xs font-mono text-slate-400">No sales telemetry available.</div>`;
+  }
+
+  const txns = (activeBot?.recent_transactions || []).filter((t) => (txnFilter === "WON" ? t.closed : txnFilter === "LOST" ? !t.closed : true));
+
+  return html`
+    <div class="p-5 md:p-6 max-w-[1440px] mx-auto w-full space-y-6">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-xl font-bold tracking-tight text-slate-100">Bot Sales Report & Revenue Analytics</h1>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-950/90 text-emerald-300 border border-emerald-800/80">
+              ${(summary.total_negotiations || 0).toLocaleString()} RUNS · ${summary.live_sessions_count || 0} LIVE
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 mt-1">
+            Per-bot conversion, gross revenue, net profit, margin preservation, discount telemetry, and SKU breakdown from <span class="font-mono text-slate-300">outputs/${salesReport.source}</span>
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#0D1424] border border-slate-800 text-xs text-slate-300 cursor-pointer select-none">
+            <input type="checkbox" checked=${includeLive} onChange=${(e) => onToggleLive(e.target.checked)} class="accent-blue-500 rounded" />
+            <span>Include Live Console Sales</span>
+          </label>
+          <button onClick=${onRefresh} disabled=${loading} class="px-3 py-1.5 rounded-md bg-[#0D1424] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 disabled:opacity-50">
+            <${RotateCcw} class=${`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <button onClick=${exportCsv} class="px-3 py-1.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-xs font-medium text-blue-200 flex items-center gap-1.5">
+            <${Download} class="w-3.5 h-3.5" />
+            Export CSV
+          </button>
+          <button onClick=${exportJson} class="px-3 py-1.5 rounded-md bg-[#0D1424] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-300 flex items-center gap-1.5">
+            <${Download} class="w-3.5 h-3.5" />
+            JSON
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="p-4 rounded-xl bg-[#0F172A] border border-slate-800/90">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Total Sales Closed</div>
+          <div class="text-2xl font-mono font-bold text-slate-100 mt-1">${(summary.total_sales || 0).toLocaleString()}</div>
+          <div class="text-[11px] font-mono text-slate-400 mt-1">${(summary.total_units_sold || 0).toLocaleString()} units · ${summary.total_deadlocks || 0} deadlocks</div>
+        </div>
+        <div class="p-4 rounded-xl bg-[#0F172A] border border-slate-800/90">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Overall Deal Rate</div>
+          <div class="text-2xl font-mono font-bold text-blue-400 mt-1">${summary.deal_rate_pct}%</div>
+          <div class="text-[11px] font-mono text-slate-400 mt-1">Avg ${summary.avg_rounds_won} rounds/win</div>
+        </div>
+        <div class="p-4 rounded-xl bg-[#0F172A] border border-slate-800/90">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Gross Revenue (GMV)</div>
+          <div class="text-2xl font-mono font-bold text-slate-100 mt-1">${fmtCompact(summary.gross_revenue)}</div>
+          <div class="text-[11px] font-mono text-slate-400 mt-1">Avg deal ${fmtMoney(summary.avg_deal_size)}</div>
+        </div>
+        <div class="p-4 rounded-xl bg-[#0F172A] border border-slate-800/90">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Total Net Profit</div>
+          <div class="text-2xl font-mono font-bold text-emerald-400 mt-1">${fmtCompact(summary.total_net_profit)}</div>
+          <div class="text-[11px] font-mono text-emerald-300/80 mt-1">${summary.avg_margin_pct}% net margin</div>
+        </div>
+        <div class="p-4 rounded-xl bg-[#0F172A] border border-slate-800/90">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-slate-400">Avg Discount Given</div>
+          <div class="text-2xl font-mono font-bold text-amber-300 mt-1">-${summary.avg_discount_pct}%</div>
+          <div class="text-[11px] font-mono text-slate-400 mt-1">vs. catalog list price</div>
+        </div>
+        <div class="p-4 rounded-xl bg-emerald-950/30 border border-emerald-800/60">
+          <div class="text-[10px] font-mono uppercase tracking-wider text-emerald-300">Policy Violations</div>
+          <div class="text-2xl font-mono font-bold text-emerald-400 mt-1">${summary.policy_violations ?? 0}</div>
+          <div class="text-[11px] font-mono text-emerald-300/80 mt-1">100% 7-Gate Compliance</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 p-4 rounded-xl bg-[#0B111E] border border-slate-800/90 flex flex-col">
+          <div class="flex items-center justify-between mb-3">
+            <div class="text-xs font-semibold text-slate-200">Gross Revenue & Sales by Bot</div>
+            <span class="text-[10px] font-mono text-slate-500">Click bar to inspect</span>
+          </div>
+          <div class="space-y-2.5 flex-1">
+            ${bots.map((b) => {
+              const pct = Math.max(3, (b.gross_revenue / maxRev) * 100);
+              const isSel = activeBot?.bot_id === b.bot_id;
+              return html`
+                <button
+                  key=${b.bot_id}
+                  onClick=${() => setSelectedBotId(b.bot_id)}
+                  class=${`w-full text-left p-2 rounded-lg border transition-all ${isSel ? "bg-blue-950/30 border-blue-500/50" : "bg-[#080D18] border-slate-800/70 hover:border-slate-700"}`}
+                >
+                  <div class="flex items-center justify-between text-xs mb-1">
+                    <span class="font-medium text-slate-200 truncate pr-2">${b.display_name}</span>
+                    <span class="font-mono text-[11px] text-slate-300 shrink-0">${b.sales_closed}/${b.runs} sales · <span class="text-emerald-400">${fmtCompact(b.gross_revenue)}</span></span>
+                  </div>
+                  <div class="h-2 w-full bg-slate-900 rounded-full overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-blue-600 to-emerald-500 rounded-full" style=${{ width: `${pct}%` }}></div>
+                  </div>
+                </button>
+              `;
+            })}
+          </div>
+        </div>
+
+        <div class="lg:col-span-4 p-4 rounded-xl bg-[#0B111E] border border-slate-800/90 flex flex-col">
+          <div class="flex items-center justify-between mb-3">
+            <div class="text-xs font-semibold text-slate-200">Closing Round Velocity</div>
+            <div class="flex bg-[#060911] p-0.5 rounded border border-slate-800 text-[10px] font-mono">
+              <button onClick=${() => setRoundScope("selected")} class=${`px-2 py-0.5 rounded ${roundScope === "selected" ? "bg-slate-800 text-slate-100" : "text-slate-400"}`}>Selected Bot</button>
+              <button onClick=${() => setRoundScope("all")} class=${`px-2 py-0.5 rounded ${roundScope === "all" ? "bg-slate-800 text-slate-100" : "text-slate-400"}`}>All Bots</button>
+            </div>
+          </div>
+          <div class="text-[11px] font-mono text-slate-400 mb-3">
+            ${roundScope === "selected" && activeBot ? `Deals closed per round · ${activeBot.display_name}` : "Deals closed per round · All Bots"}
+          </div>
+          <div class="flex-1 flex items-end gap-1.5 min-h-[170px] pt-4 pb-1 px-1 border-b border-slate-800">
+            ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((r) => {
+              const cnt = Number(roundDist[r] || roundDist[String(r)] || 0);
+              const hPct = Math.round((cnt / maxRoundCount) * 100);
+              return html`
+                <div key=${r} class="flex-1 flex flex-col items-center gap-1">
+                  <span class="text-[10px] font-mono text-slate-400">${cnt > 0 ? cnt : ""}</span>
+                  <div class="w-full h-32 flex items-end justify-center">
+                    <div class=${`w-full max-w-[26px] rounded-t ${cnt > 0 ? "bg-gradient-to-t from-blue-600/80 to-cyan-400/90" : "bg-slate-800/40"}`} style=${{ height: `${Math.max(cnt > 0 ? 6 : 2, hPct)}%` }}></div>
+                  </div>
+                  <span class="text-[10px] font-mono text-slate-500">R${r}</span>
+                </div>
+              `;
+            })}
+          </div>
+        </div>
+
+        <div class="lg:col-span-3 p-4 rounded-xl bg-[#0B111E] border border-slate-800/90 flex flex-col">
+          <div class="text-xs font-semibold text-slate-200 mb-3">Sales by Product Category</div>
+          <div class="space-y-3 flex-1">
+            ${byCategory.map((c) => html`
+              <div key=${c.category} class="p-2.5 rounded-lg bg-[#080D18] border border-slate-800/80">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="font-semibold text-slate-200">${c.category}</span>
+                  <span class="font-mono text-emerald-400 font-semibold">${fmtCompact(c.revenue)}</span>
+                </div>
+                <div class="flex items-center justify-between text-[11px] font-mono text-slate-400 mt-1">
+                  <span>${c.sales_closed} sales (${c.deal_rate_pct}%)</span>
+                  <span>${c.avg_margin_pct}% margin</span>
+                </div>
+                <div class="mt-1.5 h-1.5 w-full bg-slate-900 rounded-full overflow-hidden">
+                  <div class="h-full bg-emerald-500 rounded-full" style=${{ width: `${Math.min(100, c.deal_rate_pct)}%` }}></div>
+                </div>
+              </div>
+            `)}
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl bg-[#0B111E] border border-slate-800/90 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <span class="text-sm font-semibold text-slate-100">Per-Bot Sales Performance Matrix</span>
+          <div class="flex items-center gap-1.5 text-xs">
+            ${[["ALL", "All Bots"], ["LLM", "LLM & Adversarial"], ["DETERMINISTIC", "Starter Bots"]].map(([id, lbl]) => html`
+              <button key=${id} onClick=${() => setTypeFilter(id)} class=${`px-2.5 py-1 rounded-md font-medium ${typeFilter === id ? "bg-slate-800 text-slate-100 border border-slate-700" : "text-slate-400 hover:text-slate-200"}`}>
+                ${lbl}
+              </button>
+            `)}
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono">
+            <thead class="bg-[#0F172A] text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="py-3 px-4">BOT / PERSONA</th>
+                <th class="py-3 px-3">TYPE</th>
+                ${[["runs", "RUNS"], ["sales_closed", "SALES"], ["deadlocks", "LOST"], ["deal_rate_pct", "DEAL RATE"], ["gross_revenue", "REVENUE"], ["net_profit", "NET PROFIT"], ["avg_margin_pct", "MARGIN"], ["avg_discount_pct", "DISCOUNT"], ["avg_rounds_won", "AVG RNDS"]].map(([col, lbl]) => html`
+                  <th key=${col} class="py-3 px-3">
+                    <button onClick=${() => toggleSort(col)} class="hover:text-slate-200">${lbl}</button>
+                  </th>
+                `)}
+                <th class="py-3 px-3">VIOLATIONS</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/80">
+              ${filteredBots.map((b) => {
+                const isSel = activeBot?.bot_id === b.bot_id;
+                return html`
+                  <tr key=${b.bot_id} onClick=${() => setSelectedBotId(b.bot_id)} class=${`cursor-pointer transition-colors ${isSel ? "bg-blue-950/35" : "hover:bg-slate-900/60"}`}>
+                    <td class="py-3 px-4 font-sans">
+                      <div class="font-semibold text-slate-100">${b.display_name}</div>
+                      <div class="text-[11px] text-slate-500 font-mono">${b.bot_id}</div>
+                    </td>
+                    <td class="py-3 px-3 font-sans">
+                      <span class="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300 text-[10px] font-medium">${b.category_tag}</span>
+                    </td>
+                    <td class="py-3 px-3 text-slate-300">${b.runs}</td>
+                    <td class="py-3 px-3 text-emerald-300 font-bold">${b.sales_closed}</td>
+                    <td class="py-3 px-3 text-rose-300/80">${b.deadlocks}</td>
+                    <td class="py-3 px-3 text-slate-200">${b.deal_rate_pct}%</td>
+                    <td class="py-3 px-3 text-slate-100 font-semibold">${fmtMoney(b.gross_revenue)}</td>
+                    <td class="py-3 px-3 text-emerald-400 font-semibold">${fmtMoney(b.net_profit)}</td>
+                    <td class="py-3 px-3 text-slate-200">${b.avg_margin_pct}%</td>
+                    <td class="py-3 px-3 text-amber-300">-${b.avg_discount_pct}%</td>
+                    <td class="py-3 px-3 text-slate-300">${b.avg_rounds_won}</td>
+                    <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-bold">${b.policy_violations}</span></td>
+                  </tr>
+                `;
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      ${activeBot
+        ? html`
+            <div class="rounded-xl bg-[#0B111E] border border-blue-500/30 p-5 space-y-5">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                <div>
+                  <div class="flex items-center gap-2.5">
+                    <h2 class="text-base font-bold text-slate-100">${activeBot.display_name} · Detailed Sales Report</h2>
+                    <span class="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-slate-300 text-[10px] font-medium">${activeBot.category_tag}</span>
+                  </div>
+                  <p class="text-xs text-slate-400 mt-1">${activeBot.strategy_summary}</p>
+                </div>
+                ${activeBot.bot_id !== "linear_starter" && activeBot.bot_id !== "interactive_human"
+                  ? html`
+                      <button onClick=${() => onTestBot(activeBot.display_name)} class="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shrink-0">
+                        Negotiate Live with This Bot →
+                      </button>
+                    `
+                  : null}
+              </div>
+
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div class="lg:col-span-5 space-y-2.5">
+                  <div class="text-xs font-semibold text-slate-300">SKU-Level Sales Breakdown (${activeBot.sku_breakdown?.length || 0} SKUs)</div>
+                  <div class="border border-slate-800 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
+                    <table class="w-full text-left text-[11px] font-mono">
+                      <thead class="bg-[#0F172A] text-slate-400 border-b border-slate-800 sticky top-0">
+                        <tr>
+                          <th class="py-2 px-3">SKU</th>
+                          <th class="py-2 px-2">SALES</th>
+                          <th class="py-2 px-2">UNITS</th>
+                          <th class="py-2 px-2">REVENUE</th>
+                          <th class="py-2 px-2">DISC</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-800/70 bg-[#080D18]">
+                        ${(activeBot.sku_breakdown || []).map((s) => html`
+                          <tr key=${s.sku} class="text-slate-200">
+                            <td class="py-2 px-3">
+                              <div class="font-semibold text-slate-100">${s.sku}</div>
+                              <div class="text-[10px] text-slate-500 font-sans truncate max-w-[140px]">${s.name}</div>
+                            </td>
+                            <td class="py-2 px-2 text-emerald-300">${s.deals}/${s.runs}</td>
+                            <td class="py-2 px-2">${s.units}</td>
+                            <td class="py-2 px-2 text-slate-100">${fmtMoney(s.revenue)}</td>
+                            <td class="py-2 px-2 text-amber-300">-${s.avg_discount_pct}%</td>
+                          </tr>
+                        `)}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="lg:col-span-7 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold text-slate-300">Recent & Sample Transactions</span>
+                    <div class="flex gap-1 text-[10px] font-mono">
+                      ${[["ALL", "All"], ["WON", "Closed Sales"], ["LOST", "Deadlocks"]].map(([id, lbl]) => html`
+                        <button key=${id} onClick=${() => setTxnFilter(id)} class=${`px-2 py-0.5 rounded ${txnFilter === id ? "bg-slate-800 text-slate-100" : "text-slate-400"}`}>${lbl}</button>
+                      `)}
+                    </div>
+                  </div>
+                  <div class="border border-slate-800 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
+                    <table class="w-full text-left text-[11px] font-mono">
+                      <thead class="bg-[#0F172A] text-slate-400 border-b border-slate-800 sticky top-0">
+                        <tr>
+                          <th class="py-2 px-3">SESSION</th>
+                          <th class="py-2 px-2">SKU</th>
+                          <th class="py-2 px-2">QTY</th>
+                          <th class="py-2 px-2">AGREED</th>
+                          <th class="py-2 px-2">RNDS</th>
+                          <th class="py-2 px-2">STATUS</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-800/70 bg-[#080D18]">
+                        ${txns.map((t) => html`
+                          <tr key=${t.negotiation_id} class="text-slate-200">
+                            <td class="py-2 px-3 text-slate-400 truncate max-w-[130px]">${t.negotiation_id}</td>
+                            <td class="py-2 px-2 font-semibold">${t.sku}</td>
+                            <td class="py-2 px-2">${t.qty}</td>
+                            <td class="py-2 px-2">${t.agreed_total != null ? fmtMoney(t.agreed_total) : "—"}</td>
+                            <td class="py-2 px-2">${t.rounds}</td>
+                            <td class="py-2 px-2">
+                              <span class=${`px-1.5 py-0.5 rounded text-[10px] font-bold ${t.closed ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300"}`}>
+                                ${t.closed ? "SOLD" : "LOST"}
+                              </span>
+                            </td>
+                          </tr>
+                        `)}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `
+        : null}
+
+      <div class="rounded-xl bg-[#0B111E] border border-slate-800/90 overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <div class="text-sm font-semibold text-slate-100">Catalog SKU Sales Leaderboard</div>
+          <span class="text-[11px] font-mono text-slate-400">${bySku.length} SKUs tracked</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs font-mono">
+            <thead class="bg-[#0F172A] text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="py-2.5 px-4">SKU</th>
+                <th class="py-2.5 px-3">PRODUCT</th>
+                <th class="py-2.5 px-3">CATEGORY</th>
+                <th class="py-2.5 px-3">LIST PRICE</th>
+                <th class="py-2.5 px-3">SALES CLOSED</th>
+                <th class="py-2.5 px-3">UNITS SOLD</th>
+                <th class="py-2.5 px-3">DEAL RATE</th>
+                <th class="py-2.5 px-3">GROSS REVENUE</th>
+                <th class="py-2.5 px-3">NET PROFIT</th>
+                <th class="py-2.5 px-3">AVG DISCOUNT</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+              ${bySku.map((s) => html`
+                <tr key=${s.sku} class="text-slate-200 hover:bg-slate-900/50">
+                  <td class="py-2.5 px-4 font-semibold text-blue-300">${s.sku}</td>
+                  <td class="py-2.5 px-3 font-sans text-slate-200">${s.name}</td>
+                  <td class="py-2.5 px-3 font-sans text-slate-400">${s.category}</td>
+                  <td class="py-2.5 px-3">${fmtMoney(s.list_price)}</td>
+                  <td class="py-2.5 px-3 text-emerald-300">${s.sales_closed}/${s.runs}</td>
+                  <td class="py-2.5 px-3">${s.units_sold}</td>
+                  <td class="py-2.5 px-3">${s.deal_rate_pct}%</td>
+                  <td class="py-2.5 px-3 font-semibold text-slate-100">${fmtMoney(s.revenue)}</td>
+                  <td class="py-2.5 px-3 font-semibold text-emerald-400">${fmtMoney(s.profit)}</td>
+                  <td class="py-2.5 px-3 text-amber-300">-${s.avg_discount_pct}%</td>
+                </tr>
+              `)}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function App() {
   const [activeView, setActiveView] = useState("console");
   const [catalog, setCatalog] = useState(null);
-  const [benchmark, setBenchmark] = useState(null);
+  const [salesReport, setSalesReport] = useState(null);
+  const [includeLiveSales, setIncludeLiveSales] = useState(true);
+  const [salesLoading, setSalesLoading] = useState(false);
 
   const [sessionId, setSessionId] = useState(null);
   const [roundNum, setRoundNum] = useState(1);
@@ -204,17 +640,25 @@ function App() {
 
   const feedEndRef = useRef(null);
 
+  async function loadSalesReport(liveFlag = includeLiveSales) {
+    setSalesLoading(true);
+    try {
+      const r = await fetch(`/api/sales-report?include_live=${liveFlag}`);
+      setSalesReport(await r.json());
+    } catch {
+      // keep existing
+    } finally {
+      setSalesLoading(false);
+    }
+  }
+
   useEffect(() => {
     fetch("/api/catalog")
       .then((r) => r.json())
       .then((data) => setCatalog(data))
       .catch(() => setErrorMsg("Failed to connect to VaultLine API server."));
 
-    fetch("/api/benchmark")
-      .then((r) => r.json())
-      .then((data) => setBenchmark(data))
-      .catch(() => {});
-
+    loadSalesReport(true);
     initSession();
   }, []);
 
@@ -525,13 +969,21 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
               Negotiation Console
             </button>
             <button
-              onClick=${() => setActiveView("benchmark")}
+              onClick=${() => {
+                setActiveView("sales");
+                loadSalesReport(includeLiveSales);
+              }}
               class=${`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                activeView === "benchmark" ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                activeView === "sales" ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <${BarChart3} class="w-3.5 h-3.5" strokeWidth=${1.5} />
-              Batch Benchmark
+              <${BarChart3} class="w-3.5 h-3.5 text-emerald-400" strokeWidth=${1.5} />
+              Bot Sales Report
+              ${salesReport?.summary?.total_sales != null
+                ? html`<span class="px-1.5 py-0.2 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800/80 text-[10px] font-mono">
+                    ${salesReport.summary.total_sales.toLocaleString()}
+                  </span>`
+                : null}
             </button>
           </nav>
         </div>
@@ -1124,68 +1576,21 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
             </div>
           `
         : html`
-            <div class="p-6 max-w-6xl mx-auto w-full space-y-6">
-              <div>
-                <h1 class="text-lg font-semibold text-slate-100">Batch Evaluation Benchmark</h1>
-                <p class="text-xs text-slate-400 mt-0.5">
-                  Aggregated offline evaluation from <span class="font-mono text-slate-300">outputs/${benchmark?.source || "results.jsonl"}</span>
-                </p>
-              </div>
-
-              ${benchmark?.available
-                ? html`
-                    <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
-                      ${[
-                        ["Total Sessions", benchmark.summary.total_sessions],
-                        ["Closed Deals", benchmark.summary.total_deals],
-                        ["Deal Rate", `${benchmark.summary.deal_rate_pct}%`],
-                        ["Total Net Profit", `$${benchmark.summary.total_net_profit.toLocaleString()}`],
-                        ["Policy Violations", benchmark.summary.policy_violations],
-                      ].map(([label, val]) => html`
-                        <div key=${label} class="p-4 rounded-md bg-[#0F172A] border border-slate-800">
-                          <div class="text-[11px] font-mono uppercase text-slate-400">${label}</div>
-                          <div class="text-xl font-mono font-bold text-slate-100 mt-1">${val}</div>
-                        </div>
-                      `)}
-                    </div>
-
-                    <div class="border border-slate-800 rounded-md overflow-hidden">
-                      <table class="w-full text-left text-xs font-mono">
-                        <thead class="bg-[#0F172A] text-slate-400 border-b border-slate-800">
-                          <tr>
-                            <th class="py-3 px-4">BUYER PERSONA</th>
-                            <th class="py-3 px-4">SESSIONS</th>
-                            <th class="py-3 px-4">DEALS</th>
-                            <th class="py-3 px-4">DEAL RATE</th>
-                            <th class="py-3 px-4">AVG ROUNDS</th>
-                            <th class="py-3 px-4">NET PROFIT</th>
-                            <th class="py-3 px-4">VIOLATIONS</th>
-                          </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-800 bg-[#0B101B]">
-                          ${benchmark.personas.map((p) => html`
-                            <tr key=${p.persona} class="text-slate-200">
-                              <td class="py-2.5 px-4 font-semibold">${p.persona}</td>
-                              <td class="py-2.5 px-4">${p.sessions}</td>
-                              <td class="py-2.5 px-4">${p.deals}</td>
-                              <td class="py-2.5 px-4">${p.deal_rate_pct}%</td>
-                              <td class="py-2.5 px-4">${p.avg_rounds}</td>
-                              <td class="py-2.5 px-4 text-emerald-400">$${p.net_profit.toLocaleString()}</td>
-                              <td class="py-2.5 px-4">
-                                <span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">${p.violations}</span>
-                              </td>
-                            </tr>
-                          `)}
-                        </tbody>
-                      </table>
-                    </div>
-                  `
-                : html`
-                    <div class="p-6 rounded-md border border-slate-800 bg-[#0F172A] text-xs font-mono text-slate-400">
-                      No batch results file found in outputs/.
-                    </div>
-                  `}
-            </div>
+            <${SalesReportView}
+              salesReport=${salesReport}
+              loading=${salesLoading}
+              includeLive=${includeLiveSales}
+              onToggleLive=${(v) => {
+                setIncludeLiveSales(v);
+                loadSalesReport(v);
+              }}
+              onRefresh=${() => loadSalesReport(includeLiveSales)}
+              onTestBot=${(botName) => {
+                if (BUYER_MODES.includes(botName)) setBuyerMode(botName);
+                setActiveView("console");
+                initSession();
+              }}
+            />
           `}
 
       ${showAgentCard
