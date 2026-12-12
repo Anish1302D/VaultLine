@@ -835,6 +835,8 @@ function App() {
   const [latestSeller, setLatestSeller] = useState(null);
   const [rightTab, setRightTab] = useState("convergence");
   const [busy, setBusy] = useState(false);
+  const [fullRunning, setFullRunning] = useState(false);
+  const [liveStatus, setLiveStatus] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   const [humanPrice, setHumanPrice] = useState(375);
@@ -851,6 +853,7 @@ function App() {
 
   const feedEndRef = useRef(null);
   const exploreRef = useRef(null);
+  const runTokenRef = useRef(0);
 
   async function loadSalesReport(liveFlag = includeLiveSales) {
     setSalesLoading(true);
@@ -971,6 +974,10 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
   }, [cart, productMap, catalog]);
 
   async function initSession() {
+    runTokenRef.current += 1;
+    setFullRunning(false);
+    setLiveStatus("");
+    setBusy(false);
     setErrorMsg("");
     try {
       const res = await fetch("/api/session", { method: "POST" });
@@ -987,11 +994,11 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
     }
   }
 
-  function applyStepResult(step) {
+  function applyStepResult(step, skipBuyerPush = false) {
     if (!step) return;
     setTranscript((prev) => {
       const next = [...prev];
-      if (step.buyer_turn) next.push(step.buyer_turn);
+      if (!skipBuyerPush && step.buyer_turn) next.push(step.buyer_turn);
       if (step.seller_turn) {
         const prevSeller = [...next].reverse().find((t) => t.role === "seller");
         const delta =
@@ -1052,22 +1059,63 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
     }
   }
 
+  function handleStopFull() {
+    runTokenRef.current += 1;
+    setFullRunning(false);
+    setBusy(false);
+    setLiveStatus("");
+  }
+
   async function handleRunFull() {
     if (busy || closed || !sessionId || buyerMode === "Interactive Human") return;
+    const myToken = ++runTokenRef.current;
+    setFullRunning(true);
     setBusy(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/run-full", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId, buyer_mode: buyerMode, items: cart }),
-      });
-      const data = await res.json();
-      if (data.steps) data.steps.forEach((s) => applyStepResult(s));
+      let isClosed = closed;
+      let currentRound = roundNum;
+      let safety = 0;
+      while (!isClosed && safety < 12) {
+        safety += 1;
+        if (runTokenRef.current !== myToken) break;
+        setLiveStatus(`Round ${currentRound} — Buyer formulating offer...`);
+        const res = await fetch("/api/turn", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId, buyer_mode: buyerMode, items: cart }),
+        });
+        const data = await res.json();
+        if (runTokenRef.current !== myToken) break;
+        if (data.error) {
+          setErrorMsg(data.error);
+          break;
+        }
+        const activeRound = data.round || currentRound;
+        if (data.buyer_turn) {
+          setTranscript((prev) => [...prev, data.buyer_turn]);
+          setLiveStatus(`Round ${activeRound} — Seller checking policy & 7 gates...`);
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          if (runTokenRef.current !== myToken) break;
+        }
+        applyStepResult(data, Boolean(data.buyer_turn));
+        isClosed = Boolean(data.closed);
+        if (!isClosed) {
+          currentRound = activeRound + 1;
+          setLiveStatus(`Round ${activeRound} complete — next round in 1s...`);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
     } catch {
-      setErrorMsg("Full session execution failed.");
+      if (runTokenRef.current === myToken) {
+        setErrorMsg("Full session execution failed.");
+      }
     } finally {
-      setBusy(false);
+      if (runTokenRef.current === myToken) {
+        setFullRunning(false);
+        setLiveStatus("");
+        setBusy(false);
+      }
     }
   }
 
@@ -1582,6 +1630,14 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                           </div>
                         `;
                       })}
+                  ${liveStatus
+                    ? html`
+                        <div class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg border border-blue-800/60 bg-[#0D1424] text-xs font-mono text-blue-300">
+                          <span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse shrink-0"></span>
+                          <span>${liveStatus}</span>
+                        </div>
+                      `
+                    : null}
                   <div ref=${feedEndRef}></div>
                 </div>
 
@@ -1729,14 +1785,26 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                             <${Play} class="w-3.5 h-3.5" strokeWidth=${1.75} />
                             Step Round ${roundNum}
                           </button>
-                          <button
-                            onClick=${handleRunFull}
-                            disabled=${busy}
-                            class="py-2 px-3 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
-                          >
-                            <${FastForward} class="w-3.5 h-3.5" strokeWidth=${1.75} />
-                            Run Full Session
-                          </button>
+                          ${fullRunning
+                            ? html`
+                                <button
+                                  onClick=${handleStopFull}
+                                  class="py-2 px-3 rounded-md bg-rose-950/70 hover:bg-rose-900/70 border border-rose-700 text-xs font-semibold text-rose-200 flex items-center justify-center gap-1.5 transition-colors"
+                                >
+                                  <span class="w-2 h-2 rounded-full bg-rose-400 animate-pulse"></span>
+                                  Stop (R${String(Math.min(roundNum, 10)).padStart(2, "0")}/10)
+                                </button>
+                              `
+                            : html`
+                                <button
+                                  onClick=${handleRunFull}
+                                  disabled=${busy}
+                                  class="py-2 px-3 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                                >
+                                  <${FastForward} class="w-3.5 h-3.5" strokeWidth=${1.75} />
+                                  Run Full Session
+                                </button>
+                              `}
                         </div>
                       `}
                 </div>
