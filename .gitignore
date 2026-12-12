@@ -53,9 +53,21 @@ Thumbs.db
 *.env
 .env.*
 
-# Temporary experiment outputs
+# Temporary experiment outputs & demo videos
 outputs/*.tmp
 outputs/*.log
+outputs/*.mp4
+outputs/m2_test_results.jsonl
+outputs/m2_test_summary.csv
+
+# Internal planning, sprint notes & submission staging
+docs/IMPLEMENTATION_PLAN---SELLING TO MACHINES.md
+docs/VaultLine_Leftover_Work.md
+docs/PROJECT_STATUS.md
+docs/PHASES.md
+docs/MODULE_SPECIFICATIONS.md
+docs/DEMO_SCRIPT.md
+submission_drive/
 
 # Node dependencies
 node_modules/

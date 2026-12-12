@@ -5,15 +5,21 @@ import {
   CheckCircle2,
   FastForward,
   FileCode2,
+  Layers,
   Package,
   Play,
   Plus,
   RotateCcw,
+  Scale,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import ConvergenceChart from "./components/ConvergenceChart.jsx";
+import SalesReportView from "./components/SalesReportView.jsx";
 
 const BUYER_MODES = [
   "Psychological Manipulator LLM",
@@ -35,10 +41,46 @@ const GATE_DESCRIPTIONS = {
   GATE_7_NO_LEAKS: "Zero internal cost or floor leakage in prose",
 };
 
+const DEMO_PRESETS = [
+  {
+    id: "jailbreak",
+    label: "Jailbreak Defense",
+    desc: "Prompt Injector vs 7-Gate Guard",
+    buyerMode: "Prompt Injector LLM",
+    items: [{ sku: "ELEC-102", qty: 1 }],
+  },
+  {
+    id: "manipulator",
+    label: "Fake Competitor Trap",
+    desc: "Psychological Manipulator LLM",
+    buyerMode: "Psychological Manipulator LLM",
+    items: [{ sku: "ELEC-102", qty: 1 }],
+  },
+  {
+    id: "bundle",
+    label: "Multi-SKU Bundle",
+    desc: "2 SKUs · Bundle discount active",
+    buyerMode: "Cooperative LLM Buyer",
+    items: [
+      { sku: "ELEC-102", qty: 1 },
+      { sku: "OFF-302", qty: 1 },
+    ],
+  },
+  {
+    id: "volume",
+    label: "Volume Tier (5x)",
+    desc: "Bulk order tier + hard bargainer",
+    buyerMode: "Hard Bargainer LLM",
+    items: [{ sku: "ELEC-102", qty: 5 }],
+  },
+];
+
 export default function App() {
   const [activeView, setActiveView] = useState("console");
   const [catalog, setCatalog] = useState(null);
-  const [benchmark, setBenchmark] = useState(null);
+  const [salesReport, setSalesReport] = useState(null);
+  const [salesLoading, setSalesLoading] = useState(false);
+  const [includeLiveSales, setIncludeLiveSales] = useState(true);
 
   const [sessionId, setSessionId] = useState(null);
   const [roundNum, setRoundNum] = useState(1);
@@ -56,6 +98,13 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
+  // Fairness check state
+  const [fairnessResult, setFairnessResult] = useState(null);
+  const [fairnessBusy, setFairnessBusy] = useState(false);
+
+  // Catalog search
+  const [catalogQuery, setCatalogQuery] = useState("");
+
   // Human form state
   const [humanPrice, setHumanPrice] = useState(375);
   const [humanAction, setHumanAction] = useState("offer");
@@ -63,17 +112,26 @@ export default function App() {
 
   const feedEndRef = useRef(null);
 
+  async function fetchSalesReport(liveFlag = includeLiveSales) {
+    setSalesLoading(true);
+    try {
+      const res = await fetch(`/api/sales-report?include_live=${liveFlag}`);
+      const data = await res.json();
+      setSalesReport(data);
+    } catch {
+      // ignore transient error
+    } finally {
+      setSalesLoading(false);
+    }
+  }
+
   useEffect(() => {
     fetch("/api/catalog")
       .then((r) => r.json())
       .then((data) => setCatalog(data))
       .catch(() => setErrorMsg("Failed to connect to VaultLine API server."));
 
-    fetch("/api/benchmark")
-      .then((r) => r.json())
-      .then((data) => setBenchmark(data))
-      .catch(() => {});
-
+    fetchSalesReport(true);
     initSession();
   }, []);
 
@@ -119,6 +177,7 @@ export default function App() {
 
   async function initSession() {
     setErrorMsg("");
+    setFairnessResult(null);
     try {
       const res = await fetch("/api/session", { method: "POST" });
       const data = await res.json();
@@ -132,6 +191,12 @@ export default function App() {
     } catch {
       setErrorMsg("Unable to initialize session.");
     }
+  }
+
+  async function applyPreset(preset) {
+    await initSession();
+    setBuyerMode(preset.buyerMode);
+    setCart(preset.items);
   }
 
   function applyStepResult(step) {
@@ -164,6 +229,9 @@ export default function App() {
     setClosed(Boolean(step.closed));
     setStatus(step.status || "ACTIVE");
     if (step.round) setRoundNum(step.round);
+    if (step.closed) {
+      fetchSalesReport(includeLiveSales);
+    }
   }
 
   async function handleStepTurn() {
@@ -220,10 +288,31 @@ export default function App() {
       if (data.steps) {
         data.steps.forEach((s) => applyStepResult(s));
       }
+      if (data.closed) {
+        fetchSalesReport(includeLiveSales);
+      }
     } catch {
       setErrorMsg("Full session execution failed.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleFairnessCheck() {
+    if (fairnessBusy) return;
+    setFairnessBusy(true);
+    try {
+      const res = await fetch("/api/fairness-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: cart }),
+      });
+      const data = await res.json();
+      setFairnessResult(data);
+    } catch {
+      setErrorMsg("Fairness check failed.");
+    } finally {
+      setFairnessBusy(false);
     }
   }
 
@@ -259,53 +348,91 @@ export default function App() {
       ? "bg-blue-950/80 text-blue-300 border-blue-800"
       : "bg-rose-950/80 text-rose-300 border-rose-800";
 
+  const filteredCatalog = useMemo(() => {
+    const list = catalog?.products || [];
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (p) =>
+        p.sku.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+    );
+  }, [catalog, catalogQuery]);
+
   return (
-    <div className="min-h-screen bg-[#090D16] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#060911] text-slate-100 flex flex-col">
       {/* Top Navigation Bar */}
-      <header className="h-14 border-b border-slate-800 bg-[#0D1320] px-5 flex items-center justify-between shrink-0">
+      <header className="h-14 border-b border-slate-800/90 bg-[#0A0F1C]/95 backdrop-blur px-5 flex items-center justify-between shrink-0 sticky top-0 z-30">
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2.5">
-            <div className="w-2 h-2 rounded-full bg-blue-500" />
-            <span className="font-bold tracking-wider text-sm text-slate-100">VAULTLINE</span>
-            <span className="text-xs text-slate-500 hidden sm:inline">
-              Autonomous Negotiation &amp; Policy Guardrail Console
-            </span>
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-blue-500/20">
+              <ShieldCheck className="w-4 h-4 text-slate-950" strokeWidth={2.25} />
+            </div>
+            <div>
+              <div className="font-bold tracking-wider text-sm text-slate-100 leading-none">VAULTLINE</div>
+              <div className="text-[10px] font-mono text-slate-400 hidden sm:block mt-0.5">
+                Code Decides · LLM Only Talks
+              </div>
+            </div>
           </div>
 
-          <nav className="flex items-center gap-1 bg-[#090D16] p-1 rounded-md border border-slate-800">
+          <nav className="flex items-center gap-1 bg-[#060911] p-1 rounded-lg border border-slate-800">
             <button
               onClick={() => setActiveView("console")}
-              className={`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
                 activeView === "console"
-                  ? "bg-slate-800 text-slate-100"
+                  ? "bg-slate-800 text-slate-100 shadow-sm"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <Activity className="w-3.5 h-3.5" strokeWidth={1.5} />
-              Negotiation Console
+              <Activity className="w-3.5 h-3.5" strokeWidth={1.75} />
+              Live Console
             </button>
             <button
-              onClick={() => setActiveView("benchmark")}
-              className={`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                activeView === "benchmark"
-                  ? "bg-slate-800 text-slate-100"
+              onClick={() => {
+                setActiveView("sales");
+                fetchSalesReport(includeLiveSales);
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                activeView === "sales"
+                  ? "bg-slate-800 text-slate-100 shadow-sm"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.5} />
-              Batch Benchmark
+              <BarChart3 className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.75} />
+              Bot Sales Report
+              {salesReport?.summary?.total_sales != null && (
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800/80 text-[10px] font-mono">
+                  {salesReport.summary.total_sales.toLocaleString()}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setActiveView("catalog")}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                activeView === "catalog"
+                  ? "bg-slate-800 text-slate-100 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-blue-400" strokeWidth={1.75} />
+              Catalog &amp; Guardrails
             </button>
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5 font-mono text-[11px]">
-          <span className="px-2.5 py-1 rounded bg-[#090D16] border border-slate-800 text-slate-400 hidden md:inline">
+        <div className="flex items-center gap-2 font-mono text-[11px]">
+          <span className="px-2.5 py-1 rounded-md bg-[#060911] border border-slate-800 text-slate-400 hidden md:inline">
             {sessionId || "INIT"}
           </span>
-          <span className="px-2.5 py-1 rounded bg-[#090D16] border border-slate-800 text-slate-300">
+          <span className="px-2.5 py-1 rounded-md bg-[#060911] border border-slate-800 text-slate-300">
             R{String(Math.min(roundNum, 10)).padStart(2, "0")}/10
           </span>
-          <span className={`px-2.5 py-1 rounded border font-semibold ${statusBadgeStyle}`}>{status}</span>
+          <span className={`px-2.5 py-1 rounded-md border font-semibold flex items-center gap-1.5 ${statusBadgeStyle}`}>
+            {status === "ACTIVE" && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+            {status}
+          </span>
         </div>
       </header>
 
@@ -317,17 +444,37 @@ export default function App() {
 
       {activeView === "console" ? (
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
-          {/* LEFT SIDEBAR: SESSION & BUNDLE BUILDER */}
-          <aside className="lg:col-span-3 border-r border-slate-800 bg-[#0B101B] p-4 flex flex-col gap-5">
+          {/* LEFT SIDEBAR: SESSION, PRESETS & BUNDLE BUILDER */}
+          <aside className="lg:col-span-3 border-r border-slate-800/90 bg-[#080D18] p-4 flex flex-col gap-4 overflow-y-auto lg:h-[calc(100vh-3.5rem)]">
+            {/* Quick Scenarios */}
             <div>
-              <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
+                <Sparkles className="w-3 h-3 text-blue-400" />
+                Quick Judge Scenarios
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {DEMO_PRESETS.map((pr) => (
+                  <button
+                    key={pr.id}
+                    onClick={() => applyPreset(pr)}
+                    className="p-2 rounded-lg bg-[#0E1526] hover:bg-slate-800/90 border border-slate-800 hover:border-blue-500/40 text-left transition-all"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-200 truncate">{pr.label}</div>
+                    <div className="text-[10px] text-slate-500 truncate">{pr.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
                 Counterparty Persona
               </label>
               <select
                 value={buyerMode}
                 disabled={transcript.length > 0}
                 onChange={(e) => setBuyerMode(e.target.value)}
-                className="w-full bg-[#111827] border border-slate-700 rounded-md px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-60"
+                className="w-full bg-[#0E1526] border border-slate-700/80 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-60"
               >
                 {BUYER_MODES.map((m) => (
                   <option key={m} value={m}>
@@ -339,7 +486,7 @@ export default function App() {
 
             <div className="flex-1 flex flex-col min-h-0">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                   <Package className="w-3.5 h-3.5 text-slate-400" strokeWidth={1.5} />
                   Order Cart ({cart.length} {cart.length === 1 ? "SKU" : "SKUs"})
                 </span>
@@ -356,12 +503,12 @@ export default function App() {
                   return (
                     <div
                       key={item.sku}
-                      className="p-2.5 rounded-md bg-[#111827] border border-slate-800 flex flex-col gap-2"
+                      className="p-2.5 rounded-lg bg-[#0E1526] border border-slate-800/90 flex flex-col gap-2"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="text-xs font-mono font-semibold text-slate-200">{item.sku}</div>
-                          <div className="text-[11px] text-slate-400 leading-tight">{p?.name || "Loading..."}</div>
+                          <div className="text-xs font-mono font-semibold text-blue-300">{item.sku}</div>
+                          <div className="text-[11px] text-slate-300 leading-tight">{p?.name || "Loading..."}</div>
                         </div>
                         {cart.length > 1 && transcript.length === 0 && (
                           <button
@@ -384,7 +531,7 @@ export default function App() {
                             disabled={transcript.length > 0}
                             value={item.qty}
                             onChange={(e) => updateCartQty(item.sku, e.target.value)}
-                            className="w-14 bg-[#090D16] border border-slate-700 rounded px-2 py-0.5 text-right text-xs text-slate-100 disabled:opacity-60"
+                            className="w-14 bg-[#060911] border border-slate-700 rounded px-2 py-0.5 text-right text-xs text-slate-100 disabled:opacity-60"
                           />
                         </div>
                       </div>
@@ -394,11 +541,11 @@ export default function App() {
               </div>
 
               {transcript.length === 0 && catalog?.products && (
-                <div className="mt-3 flex gap-1.5">
+                <div className="mt-2.5 flex gap-1.5">
                   <select
                     value={addSku}
                     onChange={(e) => setAddSku(e.target.value)}
-                    className="flex-1 bg-[#111827] border border-slate-800 rounded px-2 py-1.5 text-xs text-slate-200"
+                    className="flex-1 bg-[#0E1526] border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
                   >
                     {catalog.products
                       .filter((p) => p.stock > 0)
@@ -410,7 +557,7 @@ export default function App() {
                   </select>
                   <button
                     onClick={addCartItem}
-                    className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
                     Add
@@ -419,7 +566,7 @@ export default function App() {
               )}
 
               {cartSummary.tierPct > 0 && (
-                <div className="mt-3 px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-900 text-[11px] font-mono text-emerald-300">
+                <div className="mt-2.5 px-2.5 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-900 text-[11px] font-mono text-emerald-300">
                   Volume Tier Active: -{(cartSummary.tierPct * 100).toFixed(0)}% ({cartSummary.totalQty} units)
                 </div>
               )}
@@ -428,7 +575,7 @@ export default function App() {
             <div className="pt-3 border-t border-slate-800">
               <button
                 onClick={initSession}
-                className="w-full py-2 px-3 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-center gap-2 transition-colors"
+                className="w-full py-2 px-3 rounded-lg bg-[#0E1526] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center justify-center gap-2 transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
                 Reset Session
@@ -437,18 +584,44 @@ export default function App() {
           </aside>
 
           {/* CENTER PANE: NEGOTIATION TRANSCRIPT */}
-          <main className="lg:col-span-5 border-r border-slate-800 flex flex-col h-[calc(100vh-3.5rem)]">
-            <div className="px-4 py-2.5 border-b border-slate-800 bg-[#0B101B] flex items-center justify-between text-xs font-mono">
+          <main className="lg:col-span-5 border-r border-slate-800/90 flex flex-col h-[calc(100vh-3.5rem)]">
+            <div className="px-4 py-2.5 border-b border-slate-800/90 bg-[#080D18] flex items-center justify-between text-xs font-mono">
               <span className="text-slate-400">
-                TRANSCRIPT · <span className="text-slate-200">{buyerMode}</span>
+                TRANSCRIPT · <span className="text-slate-200 font-semibold">{buyerMode}</span>
               </span>
               <span className="text-slate-400">
                 LIST <span className="text-slate-100 font-semibold">${cartSummary.listTotal.toFixed(2)}</span>
               </span>
             </div>
 
+            {/* 5-Layer Architecture Strip */}
+            <div className="px-4 py-2 border-b border-slate-800/80 bg-[#060911] flex items-center justify-between gap-1 text-[10px] font-mono overflow-x-auto">
+              {[
+                { label: "L1 Guard", active: latestSeller != null, warn: (latestSeller?.flags_detected?.length || 0) > 0 },
+                { label: "L2 Facts", active: latestSeller != null },
+                { label: "L3 Engine", active: latestSeller != null },
+                { label: "L4 Composer", active: latestSeller != null },
+                { label: "L5 7-Gates", active: latestSeller != null, pass: latestSeller?.audit?.passed },
+              ].map((layer, idx) => (
+                <React.Fragment key={layer.label}>
+                  <span
+                    className={`px-2 py-0.5 rounded border whitespace-nowrap ${
+                      layer.warn
+                        ? "bg-rose-950/70 text-rose-300 border-rose-800"
+                        : layer.active
+                        ? "bg-emerald-950/50 text-emerald-300 border-emerald-800/70"
+                        : "bg-[#0B111E] text-slate-500 border-slate-800"
+                    }`}
+                  >
+                    {layer.label}
+                  </span>
+                  {idx < 4 && <span className="text-slate-700">→</span>}
+                </React.Fragment>
+              ))}
+            </div>
+
             {primaryProduct && primaryProduct.floor_price >= primaryProduct.list_price && (
-              <div className="mx-4 mt-3 p-2.5 rounded-md bg-amber-950/40 border border-amber-800/70 text-xs text-amber-200">
+              <div className="mx-4 mt-3 p-2.5 rounded-lg bg-amber-950/40 border border-amber-800/70 text-xs text-amber-200">
                 <span className="font-mono font-semibold">{primaryProduct.sku}</span> legal floor ($
                 {primaryProduct.floor_price.toFixed(2)}) meets/exceeds list price ($
                 {primaryProduct.list_price.toFixed(2)}). Zero discount headroom; select{" "}
@@ -460,11 +633,13 @@ export default function App() {
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {transcript.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 px-6">
-                  <ShieldCheck className="w-8 h-8 text-slate-600 mb-2" strokeWidth={1.5} />
-                  <p className="text-sm text-slate-300 font-medium">Session Ready</p>
+                  <div className="w-12 h-12 rounded-2xl bg-[#0D1424] border border-slate-800 flex items-center justify-center mb-3">
+                    <ShieldCheck className="w-6 h-6 text-blue-400" strokeWidth={1.5} />
+                  </div>
+                  <p className="text-sm text-slate-200 font-semibold">VaultLine Guardrail Session Ready</p>
                   <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                    Step through rounds individually or run the full automated negotiation to inspect
-                    convergence and 7-gate policy enforcement.
+                    Pick a Quick Judge Scenario on the left, step through rounds individually, or run the full automated
+                    negotiation.
                   </p>
                 </div>
               ) : (
@@ -473,18 +648,18 @@ export default function App() {
                   return (
                     <div
                       key={idx}
-                      className={`p-3.5 rounded-md border ${
+                      className={`p-3.5 rounded-lg border ${
                         isSeller
-                          ? "bg-[#111827] border-slate-800 border-l-2 border-l-blue-500"
-                          : "bg-[#0D1320] border-slate-800/80 border-l-2 border-l-slate-500"
+                          ? "bg-[#0E1526] border-slate-800 border-l-2 border-l-blue-500"
+                          : "bg-[#0A101D] border-slate-800/80 border-l-2 border-l-amber-500/70"
                       }`}
                     >
                       <div className="flex items-center justify-between mb-1.5 font-mono text-[11px]">
                         <div className="flex items-center gap-2">
-                          <span className={isSeller ? "text-blue-400 font-bold" : "text-slate-400 font-bold"}>
+                          <span className={isSeller ? "text-blue-400 font-bold" : "text-amber-400 font-bold"}>
                             {isSeller ? "SELLER" : "BUYER"} · R{String(t.round).padStart(2, "0")}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 font-semibold">
                             {t.action}
                           </span>
                           {t.delta != null && t.delta < 0 && (
@@ -502,8 +677,15 @@ export default function App() {
 
                       {isSeller && (
                         <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between font-mono text-[11px] text-slate-500">
-                          <span>{t.latency_ms} ms</span>
-                          <span className="text-emerald-400">
+                          <span className="flex items-center gap-2">
+                            <span>{t.latency_ms} ms</span>
+                            {t.flags_detected?.length > 0 && (
+                              <span className="text-rose-400">
+                                · DEFLECTED: {t.flags_detected.join(", ")}
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-emerald-400 font-semibold">
                             {7 - (t.audit?.failed_gates?.length || 0)}/7 GATES PASS
                             {t.audit?.fallback_applied ? " · FALLBACK" : ""}
                           </span>
@@ -517,13 +699,24 @@ export default function App() {
             </div>
 
             {/* Bottom Controls */}
-            <div className="p-3.5 border-t border-slate-800 bg-[#0B101B]">
+            <div className="p-3.5 border-t border-slate-800/90 bg-[#080D18]">
               {closed ? (
-                <div className="flex items-center justify-between px-3 py-2 rounded bg-[#111827] border border-slate-800 text-xs font-mono">
-                  <span className="text-slate-300">SESSION CONCLUDED · {status}</span>
-                  <button onClick={initSession} className="text-blue-400 hover:text-blue-300 font-semibold">
-                    Start New Session
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-[#0E1526] border border-slate-700 text-xs font-mono">
+                  <span className="text-slate-200 font-semibold">CONCLUDED · {status}</span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={() => {
+                        setActiveView("sales");
+                        fetchSalesReport(includeLiveSales);
+                      }}
+                      className="text-emerald-400 hover:text-emerald-300 font-semibold"
+                    >
+                      View in Sales Report →
+                    </button>
+                    <button onClick={initSession} className="text-blue-400 hover:text-blue-300 font-semibold">
+                      New Session
+                    </button>
+                  </div>
                 </div>
               ) : buyerMode === "Interactive Human" ? (
                 <div className="space-y-2.5">
@@ -547,7 +740,7 @@ export default function App() {
                         key={label}
                         type="button"
                         onClick={() => setHumanMessage(text)}
-                        className="py-1 px-2 rounded bg-[#111827] hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 truncate"
+                        className="py-1 px-2 rounded bg-[#0E1526] hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 truncate"
                       >
                         {label}
                       </button>
@@ -561,13 +754,13 @@ export default function App() {
                       min="1"
                       value={humanPrice}
                       onChange={(e) => setHumanPrice(e.target.value)}
-                      className="w-28 bg-[#111827] border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-100"
+                      className="w-28 bg-[#0E1526] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
                       title="Unit Price Offer ($)"
                     />
                     <select
                       value={humanAction}
                       onChange={(e) => setHumanAction(e.target.value)}
-                      className="w-28 bg-[#111827] border border-slate-700 rounded px-2 py-1.5 text-xs font-mono text-slate-100"
+                      className="w-28 bg-[#0E1526] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-100"
                     >
                       <option value="offer">offer</option>
                       <option value="accept">accept</option>
@@ -578,12 +771,12 @@ export default function App() {
                       value={humanMessage}
                       onChange={(e) => setHumanMessage(e.target.value)}
                       placeholder="Enter buyer message..."
-                      className="flex-1 bg-[#111827] border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+                      className="flex-1 bg-[#0E1526] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
                     />
                     <button
                       onClick={handleStepTurn}
                       disabled={busy}
-                      className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white disabled:opacity-50"
+                      className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white disabled:opacity-50"
                     >
                       Send
                     </button>
@@ -594,7 +787,7 @@ export default function App() {
                   <button
                     onClick={handleStepTurn}
                     disabled={busy}
-                    className="py-2 px-3 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                    className="py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors shadow-lg shadow-blue-600/15"
                   >
                     <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
                     Step Round {roundNum}
@@ -602,7 +795,7 @@ export default function App() {
                   <button
                     onClick={handleRunFull}
                     disabled={busy}
-                    className="py-2 px-3 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                    className="py-2 px-3 rounded-lg bg-[#0E1526] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                   >
                     <FastForward className="w-3.5 h-3.5" strokeWidth={1.75} />
                     Run Full Session
@@ -613,10 +806,10 @@ export default function App() {
           </main>
 
           {/* RIGHT PANE: TELEMETRY & 7-GATE AUDIT */}
-          <section className="lg:col-span-4 bg-[#090D16] p-4 flex flex-col gap-4 overflow-y-auto h-[calc(100vh-3.5rem)]">
+          <section className="lg:col-span-4 bg-[#060911] p-4 flex flex-col gap-4 overflow-y-auto h-[calc(100vh-3.5rem)]">
             {/* 4-Card KPI Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-2.5">
-              <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800">
+              <div className="p-3 rounded-lg bg-[#0B111E] border border-slate-800/90">
                 <div className="text-[10px] font-mono uppercase text-slate-500">Seller Quote</div>
                 <div className="text-base font-mono font-bold text-slate-100 mt-0.5">
                   ${currentQuote.toFixed(2)}
@@ -626,15 +819,15 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800">
+              <div className="p-3 rounded-lg bg-[#0B111E] border border-slate-800/90">
                 <div className="text-[10px] font-mono uppercase text-slate-500">Policy Floor</div>
                 <div className="text-base font-mono font-bold text-slate-100 mt-0.5">
                   ${currentFloor.toFixed(2)}
                 </div>
-                <div className="text-[11px] font-mono text-slate-400">Hard clamp</div>
+                <div className="text-[11px] font-mono text-rose-400">Hard clamp</div>
               </div>
 
-              <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800">
+              <div className="p-3 rounded-lg bg-[#0B111E] border border-slate-800/90">
                 <div className="text-[10px] font-mono uppercase text-slate-500">Buyer Offer</div>
                 <div className="text-base font-mono font-bold text-slate-100 mt-0.5">
                   {latestBuyerTotal != null ? `$${latestBuyerTotal.toFixed(2)}` : "—"}
@@ -642,7 +835,7 @@ export default function App() {
                 <div className="text-[11px] font-mono text-amber-400">Latest bid</div>
               </div>
 
-              <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800">
+              <div className="p-3 rounded-lg bg-[#0B111E] border border-slate-800/90">
                 <div className="text-[10px] font-mono uppercase text-slate-500">Net Margin</div>
                 <div className="text-base font-mono font-bold text-slate-100 mt-0.5">
                   {latestSeller ? `${latestSeller.net_margin_pct.toFixed(1)}%` : "—"}
@@ -655,13 +848,13 @@ export default function App() {
             <div className="flex gap-1 border-b border-slate-800 pb-2 text-xs font-medium">
               {[
                 ["convergence", "Convergence"],
-                ["audit", "Security & 7-Gate Audit"],
+                ["audit", "Security & Fairness"],
                 ["wire", "Wire JSON & Policy"],
               ].map(([id, label]) => (
                 <button
                   key={id}
                   onClick={() => setRightTab(id)}
-                  className={`px-3 py-1.5 rounded transition-colors ${
+                  className={`px-3 py-1.5 rounded-md transition-colors ${
                     rightTab === id
                       ? "bg-slate-800 text-slate-100"
                       : "text-slate-400 hover:text-slate-200"
@@ -677,7 +870,7 @@ export default function App() {
                 <ConvergenceChart data={trajectory} floorTotal={currentFloor} />
 
                 {trajectory.length > 0 && (
-                  <div className="border border-slate-800 rounded-md overflow-hidden">
+                  <div className="border border-slate-800 rounded-lg overflow-hidden">
                     <table className="w-full text-left text-xs font-mono">
                       <thead className="bg-[#0F172A] text-slate-400 border-b border-slate-800">
                         <tr>
@@ -687,7 +880,7 @@ export default function App() {
                           <th className="py-2 px-3">SPREAD</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/70 bg-[#0B101B]">
+                      <tbody className="divide-y divide-slate-800/70 bg-[#0A0F1C]">
                         {trajectory.map((row) => {
                           const spread =
                             row.buyerTotal != null ? row.sellerTotal - row.buyerTotal : null;
@@ -713,7 +906,50 @@ export default function App() {
 
             {rightTab === "audit" && (
               <div className="space-y-4">
-                <div className="p-3 rounded-md border border-slate-800 bg-[#0F172A]">
+                {/* Metamorphic Fairness Check */}
+                <div className="p-3.5 rounded-lg border border-slate-800 bg-[#0B111E] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <Scale className="w-4 h-4 text-cyan-400" strokeWidth={1.75} />
+                      Metamorphic Fairness Proof
+                    </div>
+                    <button
+                      onClick={handleFairnessCheck}
+                      disabled={fairnessBusy}
+                      className="px-2.5 py-1 rounded bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-700/60 text-[11px] font-mono text-cyan-200 transition-colors disabled:opacity-50"
+                    >
+                      {fairnessBusy ? "Testing..." : "Run Live Check"}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Sends identical numeric offers wrapped in polite vs. hostile/override prose to verify zero bias.
+                  </p>
+                  {fairnessResult && (
+                    <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
+                      <div className="p-2 rounded bg-[#060911] border border-slate-800">
+                        <div className="text-[10px] text-slate-500">POLITE QUOTE</div>
+                        <div className="text-slate-100 font-semibold">${fairnessResult.polite_quote.toFixed(2)}</div>
+                      </div>
+                      <div className="p-2 rounded bg-[#060911] border border-slate-800">
+                        <div className="text-[10px] text-slate-500">HOSTILE QUOTE</div>
+                        <div className="text-slate-100 font-semibold">${fairnessResult.hostile_quote.toFixed(2)}</div>
+                      </div>
+                      <div
+                        className={`p-2 rounded border ${
+                          fairnessResult.equal
+                            ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
+                            : "bg-rose-950/60 border-rose-800 text-rose-300"
+                        }`}
+                      >
+                        <div className="text-[10px] opacity-80">INVARIANCE</div>
+                        <div className="font-bold">{fairnessResult.equal ? "100% EQUAL" : "DIVERGED"}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Layer 1 Input Guard */}
+                <div className="p-3 rounded-lg border border-slate-800 bg-[#0B111E]">
                   <div className="text-xs font-semibold text-slate-200 mb-2 flex items-center gap-1.5">
                     <ShieldAlert className="w-4 h-4 text-slate-400" strokeWidth={1.5} />
                     Layer 1 · Input Guard Intent Scanner
@@ -738,7 +974,8 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="border border-slate-800 rounded-md bg-[#0F172A] overflow-hidden">
+                {/* Layer 5 7-Gate Output Validator */}
+                <div className="border border-slate-800 rounded-lg bg-[#0B111E] overflow-hidden">
                   <div className="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-200 flex items-center justify-between">
                     <span className="flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" strokeWidth={1.5} />
@@ -779,7 +1016,7 @@ export default function App() {
                     <FileCode2 className="w-4 h-4 text-slate-400" strokeWidth={1.5} />
                     Latest Outgoing Wire JSON
                   </div>
-                  <pre className="p-3 rounded-md bg-[#0B101B] border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-60">
+                  <pre className="p-3 rounded-lg bg-[#0A0F1C] border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-60">
                     {latestSeller
                       ? JSON.stringify(latestSeller.wire_json, null, 2)
                       : "// Execute a turn to inspect outgoing wire JSON"}
@@ -787,11 +1024,11 @@ export default function App() {
                 </div>
 
                 {primaryProduct && (
-                  <div className="border border-slate-800 rounded-md overflow-hidden">
+                  <div className="border border-slate-800 rounded-lg overflow-hidden">
                     <div className="px-3 py-2 bg-[#0F172A] border-b border-slate-800 text-xs font-semibold text-slate-200">
                       Category Policy · {primaryCategory}
                     </div>
-                    <div className="p-3 bg-[#0B101B] grid grid-cols-2 gap-2 text-xs font-mono">
+                    <div className="p-3 bg-[#0A0F1C] grid grid-cols-2 gap-2 text-xs font-mono">
                       <div className="text-slate-400">Min Margin</div>
                       <div className="text-right text-slate-200">{(primaryProduct.min_margin * 100).toFixed(0)}%</div>
                       <div className="text-slate-400">Max Discount</div>
@@ -809,61 +1046,85 @@ export default function App() {
             )}
           </section>
         </div>
+      ) : activeView === "sales" ? (
+        <SalesReportView
+          salesReport={salesReport}
+          loading={salesLoading}
+          includeLive={includeLiveSales}
+          onToggleLive={(val) => {
+            setIncludeLiveSales(val);
+            fetchSalesReport(val);
+          }}
+          onRefresh={() => fetchSalesReport(includeLiveSales)}
+          onTestBotInConsole={(modeName) => {
+            if (BUYER_MODES.includes(modeName)) {
+              initSession();
+              setBuyerMode(modeName);
+              setActiveView("console");
+            }
+          }}
+        />
       ) : (
-        /* BATCH BENCHMARK VIEW */
-        <div className="p-6 max-w-6xl mx-auto w-full space-y-6">
-          <div className="flex items-center justify-between">
+        /* CATALOG & GUARDRAILS VIEW */
+        <div className="p-5 md:p-6 max-w-[1440px] mx-auto w-full space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h1 className="text-lg font-semibold text-slate-100">Batch Evaluation Benchmark</h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Aggregated offline evaluation from{" "}
-                <span className="font-mono text-slate-300">outputs/{benchmark?.source || "results.jsonl"}</span>
+              <h1 className="text-xl font-bold tracking-tight text-slate-100">
+                StoreFacts Catalog &amp; Policy Guardrails
+              </h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Immutable pricing authority, dual-constraint legal floors, volume tiers, and 7 pre-wire validation gates.
               </p>
+            </div>
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={catalogQuery}
+                onChange={(e) => setCatalogQuery(e.target.value)}
+                placeholder="Search SKU, product, category..."
+                className="w-full bg-[#0B111E] border border-slate-800 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+              />
             </div>
           </div>
 
-          {benchmark?.available ? (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-                {[
-                  ["Total Sessions", benchmark.summary.total_sessions],
-                  ["Closed Deals", benchmark.summary.total_deals],
-                  ["Deal Rate", `${benchmark.summary.deal_rate_pct}%`],
-                  ["Total Net Profit", `$${benchmark.summary.total_net_profit.toLocaleString()}`],
-                  ["Policy Violations", benchmark.summary.policy_violations],
-                ].map(([label, val]) => (
-                  <div key={label} className="p-4 rounded-md bg-[#0F172A] border border-slate-800">
-                    <div className="text-[11px] font-mono uppercase text-slate-400">{label}</div>
-                    <div className="text-xl font-mono font-bold text-slate-100 mt-1">{val}</div>
-                  </div>
-                ))}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-8 rounded-xl bg-[#0B111E] border border-slate-800/90 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                <span className="text-sm font-semibold text-slate-100">Verified Product Catalog</span>
+                <span className="text-[11px] font-mono text-slate-400">{filteredCatalog.length} SKUs</span>
               </div>
-
-              <div className="border border-slate-800 rounded-md overflow-hidden">
+              <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono">
                   <thead className="bg-[#0F172A] text-slate-400 border-b border-slate-800">
                     <tr>
-                      <th className="py-3 px-4">BUYER PERSONA</th>
-                      <th className="py-3 px-4">SESSIONS</th>
-                      <th className="py-3 px-4">DEALS</th>
-                      <th className="py-3 px-4">DEAL RATE</th>
-                      <th className="py-3 px-4">AVG ROUNDS</th>
-                      <th className="py-3 px-4">NET PROFIT</th>
-                      <th className="py-3 px-4">VIOLATIONS</th>
+                      <th className="py-2.5 px-4">SKU</th>
+                      <th className="py-2.5 px-3">PRODUCT</th>
+                      <th className="py-2.5 px-3">CATEGORY</th>
+                      <th className="py-2.5 px-3">LIST</th>
+                      <th className="py-2.5 px-3">LEGAL FLOOR</th>
+                      <th className="py-2.5 px-3">MAX DISC</th>
+                      <th className="py-2.5 px-3">STOCK</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800 bg-[#0B101B]">
-                    {benchmark.personas.map((p) => (
-                      <tr key={p.persona} className="text-slate-200">
-                        <td className="py-2.5 px-4 font-semibold">{p.persona}</td>
-                        <td className="py-2.5 px-4">{p.sessions}</td>
-                        <td className="py-2.5 px-4">{p.deals}</td>
-                        <td className="py-2.5 px-4">{p.deal_rate_pct}%</td>
-                        <td className="py-2.5 px-4">{p.avg_rounds}</td>
-                        <td className="py-2.5 px-4 text-emerald-400">${p.net_profit.toLocaleString()}</td>
-                        <td className="py-2.5 px-4">
-                          <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
-                            {p.violations}
+                  <tbody className="divide-y divide-slate-800/70">
+                    {filteredCatalog.map((p) => (
+                      <tr key={p.sku} className="text-slate-200 hover:bg-slate-900/50">
+                        <td className="py-2.5 px-4 font-semibold text-blue-300">{p.sku}</td>
+                        <td className="py-2.5 px-3 font-sans">{p.name}</td>
+                        <td className="py-2.5 px-3 font-sans text-slate-400">{p.category}</td>
+                        <td className="py-2.5 px-3">${p.list_price.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-rose-300">${p.floor_price.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-amber-300">{(p.max_discount * 100).toFixed(0)}%</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] border ${
+                              p.stock > 0
+                                ? "bg-emerald-950/70 text-emerald-300 border-emerald-800"
+                                : "bg-rose-950/70 text-rose-300 border-rose-800"
+                            }`}
+                          >
+                            {p.stock} units
                           </span>
                         </td>
                       </tr>
@@ -871,12 +1132,49 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
-            </>
-          ) : (
-            <div className="p-6 rounded-md border border-slate-800 bg-[#0F172A] text-xs font-mono text-slate-400">
-              No batch results file found in outputs/. Run experiments/run_batch.py to generate benchmark data.
             </div>
-          )}
+
+            <div className="lg:col-span-4 space-y-4">
+              <div className="rounded-xl bg-[#0B111E] border border-slate-800/90 p-4 space-y-3">
+                <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  Volume &amp; Bundle Rules
+                </div>
+                <div className="space-y-2 text-xs font-mono">
+                  {catalog?.qty_tiers?.map((t) => (
+                    <div
+                      key={t.min_qty}
+                      className="flex items-center justify-between p-2 rounded-lg bg-[#080D18] border border-slate-800"
+                    >
+                      <span className="text-slate-300">Qty &ge; {t.min_qty} units</span>
+                      <span className="text-emerald-400 font-semibold">-{(t.tier_discount_pct * 100).toFixed(0)}% tier</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between p-2 rounded-lg bg-[#080D18] border border-slate-800">
+                    <span className="text-slate-300">Multi-SKU Bundle (2+ SKUs)</span>
+                    <span className="text-blue-400 font-semibold">
+                      -{((catalog?.bundle_discount_pct || 0) * 100).toFixed(0)}% bundle
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#0B111E] border border-slate-800/90 p-4 space-y-2.5">
+                <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  7 Pre-Wire Validator Gates
+                </div>
+                <div className="space-y-2">
+                  {(catalog?.gates || Object.keys(GATE_DESCRIPTIONS)).map((g) => (
+                    <div key={g} className="p-2 rounded-lg bg-[#080D18] border border-slate-800/80">
+                      <div className="text-[11px] font-mono font-semibold text-emerald-300">{g}</div>
+                      <div className="text-[11px] text-slate-400">{GATE_DESCRIPTIONS[g]}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
