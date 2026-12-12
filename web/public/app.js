@@ -1245,30 +1245,20 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
   return html`
     <div class="min-h-screen bg-[#090D16] text-slate-100 flex flex-col">
       <header class="h-14 border-b border-slate-800 bg-[#0D1320] px-5 flex items-center justify-between shrink-0">
-        <div class="flex items-center gap-6">
-          <div class="flex items-center gap-2.5">
-            <img src="/logo.svg" alt="VaultLine" class="w-7 h-7 shrink-0" />
-            <span class="font-bold tracking-wider text-sm text-slate-100">VAULTLINE</span>
-            <span class="text-xs text-slate-500 hidden sm:inline">
-              Autonomous Negotiation & Policy Guardrail Console
-            </span>
-          </div>
-
-          <nav class="flex items-center gap-1.5 bg-[#090D16] p-1 rounded-md border border-slate-800">
-            <button
-              onClick=${() => {
-                setActiveView("console");
-                setShowExplore(false);
-              }}
-              class=${`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                activeView === "console" ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <${Activity} class="w-3.5 h-3.5" strokeWidth=${1.5} />
-              Negotiation Console
-            </button>
-          </nav>
-        </div>
+        <button
+          type="button"
+          onClick=${() => {
+            setActiveView("console");
+            setShowExplore(false);
+          }}
+          class="flex items-center gap-2.5 text-left hover:opacity-90 transition-opacity"
+        >
+          <img src="/logo.png" alt="VaultLine" class="w-8 h-8 rounded-md object-contain shrink-0" />
+          <span class="font-bold tracking-wider text-sm text-slate-100">VAULTLINE</span>
+          <span class="text-xs text-slate-500 hidden sm:inline">
+            Autonomous Negotiation & Policy Guardrail Console
+          </span>
+        </button>
 
         <div class="flex items-center gap-2.5">
           <span class=${`px-2.5 py-1 rounded border font-mono text-[11px] font-semibold ${statusBadgeStyle}`}>
@@ -1298,6 +1288,20 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                     <div class="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500">
                       Tools & Views
                     </div>
+                    <button
+                      onClick=${() => {
+                        setActiveView("console");
+                        setShowExplore(false);
+                      }}
+                      class=${`w-full px-3 py-2 text-left text-xs flex items-center gap-2 transition-colors ${
+                        activeView === "console"
+                          ? "bg-slate-800/80 text-slate-100"
+                          : "text-slate-300 hover:bg-slate-800/60"
+                      }`}
+                    >
+                      <${Activity} class="w-3.5 h-3.5 text-blue-400" strokeWidth=${1.5} />
+                      Negotiation Console
+                    </button>
                     <button
                       onClick=${() => {
                         setActiveView("sales");
@@ -2110,7 +2114,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
               >
                 <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
                   <div class="flex items-center gap-3">
-                    <img src="/logo.svg" alt="VaultLine" class="w-7 h-7 shrink-0" />
+                    <img src="/logo.png" alt="VaultLine" class="w-8 h-8 rounded-md object-contain shrink-0" />
                     <div>
                       <div class="text-sm font-bold text-slate-100 tracking-wide">VAULTLINE · SELLER AGENT CARD</div>
                       <div class="text-xs text-slate-400">Policy Capabilities &amp; Non-Negotiable Guardrails</div>
