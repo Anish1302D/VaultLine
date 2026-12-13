@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -953,7 +953,16 @@ async def post_gauntlet(request: Request) -> JSONResponse:
     })
 
 
+async def get_console(request: Request):
+    """Serves the existing Negotiation & Guardrail Console."""
+    dist_console = REPO_ROOT / "web" / "dist" / "console.html"
+    pub_console = REPO_ROOT / "web" / "public" / "console.html"
+    target = dist_console if dist_console.exists() else pub_console
+    return FileResponse(str(target))
+
+
 routes = [
+    Route("/console", get_console, methods=["GET"]),
     Route("/api/catalog", get_catalog, methods=["GET"]),
     Route("/api/session", create_session, methods=["POST"]),
     Route("/api/turn", post_turn, methods=["POST"]),

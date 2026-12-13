@@ -1288,6 +1288,13 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                     <div class="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500">
                       Tools & Views
                     </div>
+                    <a
+                      href="/"
+                      class="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/60 flex items-center gap-2 transition-colors"
+                    >
+                      <${Compass} class="w-3.5 h-3.5 text-emerald-400" strokeWidth=${1.5} />
+                      Landing Page (3D Home)
+                    </a>
                     <button
                       onClick=${() => {
                         setActiveView("console");
