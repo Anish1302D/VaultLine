@@ -65,7 +65,7 @@ class Composer:
         self.llm_provider = llm_provider
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
         self.api_base_url = api_base_url or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-        self.model_name = model_name
+        self.model_name = model_name or os.getenv("GEMINI_MODEL")
         self.dynamic_nlg = dynamic_nlg
 
     def compose(self, fact_obj: FactObject) -> Dict[str, Any]:
@@ -298,7 +298,7 @@ class Composer:
         candidate_models = (
             [self.model_name]
             if self.model_name
-            else ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
+            else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash"]
         )
 
         item_summary = ", ".join(f"{it.qty}x {it.name} at ${it.unit_price:.2f}" for it in fact_obj.items)

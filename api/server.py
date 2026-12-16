@@ -273,6 +273,25 @@ async def create_session(request: Request) -> JSONResponse:
     })
 
 
+def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace("$", "").replace(",", "")
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def _safe_int(val: Any, default: int = 1) -> int:
+    try:
+        return int(float(str(val).strip()))
+    except (ValueError, TypeError):
+        return default
+
+
 def _run_single_turn(
     sess: Dict[str, Any],
     buyer_mode: str,
@@ -312,7 +331,8 @@ def _run_single_turn(
             buyer_msg.setdefault("negotiation_id", sid)
             buyer_msg.setdefault("round", rnd)
         else:
-            bid_unit = float(human_payload.get("unit_price", primary_prod.list_price * 0.8))
+            raw_up = _safe_float(human_payload.get("unit_price"))
+            bid_unit = raw_up if (raw_up is not None and raw_up > 0) else round(primary_prod.list_price * 0.8, 2)
             b_action = str(human_payload.get("action", "offer")).lower()
             b_msg_text = str(human_payload.get("message", "")).strip() or f"Offering ${bid_unit:.2f} per unit."
 
@@ -363,13 +383,13 @@ def _run_single_turn(
 
     b_action_upper = str(buyer_msg.get("action", "offer")).upper()
     b_items = buyer_msg.get("items") or []
-    b_total = buyer_msg.get("offered_total")
+    b_total = _safe_float(buyer_msg.get("offered_total"))
     if b_total is None and b_items:
         b_total = sum(
-            float(it.get("offered_unit_price") or 0.0) * int(it.get("qty", 1))
+            (_safe_float(it.get("offered_unit_price"), 0.0) or 0.0) * _safe_int(it.get("qty", 1), 1)
             for it in b_items
         )
-    b_unit = float(b_items[0].get("offered_unit_price")) if (b_items and b_items[0].get("offered_unit_price") is not None) else None
+    b_unit = _safe_float(b_items[0].get("offered_unit_price")) if b_items else None
     b_text = buyer_msg.get("buyer_message") or buyer_msg.get("message", "")
 
     buyer_turn = {
@@ -381,7 +401,7 @@ def _run_single_turn(
         "message": b_text,
     }
 
-    if b_action_upper == "ACCEPT":
+    if b_action_upper == "ACCEPT" and sess.get("latest_seller_reply") is not None:
         sess["closed"] = True
         sess["status"] = "ACCEPTED"
         latest_reply = sess.get("latest_seller_reply") or {}
@@ -648,13 +668,14 @@ BOT_META = {
 
 
 async def get_sales_report(request: Request) -> JSONResponse:
-    include_live = request.query_params.get("include_live", "true").lower() == "true"
+    live_only = request.query_params.get("live_only", "false").lower() == "true"
+    include_live = True if live_only else request.query_params.get("include_live", "true").lower() == "true"
     results_file = REPO_ROOT / "outputs" / "results.jsonl"
     if not results_file.exists():
         results_file = REPO_ROOT / "outputs" / "m2_test_results.jsonl"
 
     rows: List[Dict[str, Any]] = []
-    if results_file.exists():
+    if not live_only and results_file.exists():
         with open(results_file, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -685,6 +706,32 @@ async def get_sales_report(request: Request) -> JSONResponse:
                 })
 
     if not rows:
+        if live_only:
+            return JSONResponse({
+                "available": True,
+                "source": "live_only",
+                "live_only": True,
+                "round_distribution": {str(r): 0 for r in range(1, 11)},
+                "summary": {
+                    "total_negotiations": 0,
+                    "live_sessions_count": 0,
+                    "total_sales": 0,
+                    "total_units_sold": 0,
+                    "total_deadlocks": 0,
+                    "deal_rate_pct": 0.0,
+                    "avg_rounds_won": 0.0,
+                    "gross_revenue": 0.0,
+                    "avg_deal_size": 0.0,
+                    "total_net_profit": 0.0,
+                    "avg_margin_pct": 0.0,
+                    "avg_discount_pct": 0.0,
+                    "policy_violations": 0,
+                },
+                "bots": [],
+                "by_category": [],
+                "by_sku": [],
+                "category_breakdown": [],
+            })
         return JSONResponse({"available": False, "source": "none", "summary": {}, "bots": [], "category_breakdown": []})
 
     total_negotiations = len(rows)
@@ -864,7 +911,8 @@ async def get_sales_report(request: Request) -> JSONResponse:
 
     return JSONResponse({
         "available": True,
-        "source": results_file.name if results_file.exists() else "live_only",
+        "source": "live_only" if live_only else (results_file.name if results_file.exists() else "live_only"),
+        "live_only": live_only,
         "round_distribution": all_round_dist,
         "summary": {
             "total_negotiations": total_negotiations,
