@@ -310,7 +310,28 @@ function SalesReportView({ salesReport, loading, includeLive, liveOnly, onToggle
           </p>
         </div>
 
-        <div class="relative" ref=${actionsRef}>
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <div class="flex items-center bg-[#090D16] p-1 rounded-md border border-slate-800 text-xs">
+            <button
+              onClick=${() => onToggleLiveOnly(false)}
+              class=${`px-3 py-1 rounded font-medium transition-colors ${
+                !liveOnly ? "bg-slate-800 text-slate-100" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Batch Benchmark
+            </button>
+            <button
+              onClick=${() => onToggleLiveOnly(true)}
+              class=${`px-3 py-1 rounded font-medium transition-colors flex items-center gap-1.5 ${
+                liveOnly ? "bg-emerald-950/90 text-emerald-300 border border-emerald-800/80" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+              Live Demo Only
+            </button>
+          </div>
+
+          <div class="relative" ref=${actionsRef}>
           <button
             onClick=${() => setShowActions((v) => !v)}
             class=${`px-3.5 py-1.5 rounded-md border border-slate-700 text-xs font-medium transition-colors flex items-center gap-1.5 ${
@@ -391,6 +412,7 @@ function SalesReportView({ salesReport, loading, includeLive, liveOnly, onToggle
                 </div>
               `
             : null}
+          </div>
         </div>
       </div>
 
@@ -837,7 +859,7 @@ function App() {
   const [activeView, setActiveView] = useState("console");
   const [catalog, setCatalog] = useState(null);
   const [salesReport, setSalesReport] = useState(null);
-  const [includeLiveSales, setIncludeLiveSales] = useState(true);
+  const [includeLiveSales, setIncludeLiveSales] = useState(false);
   const [liveOnlySales, setLiveOnlySales] = useState(false);
   const [salesLoading, setSalesLoading] = useState(false);
 
@@ -893,7 +915,7 @@ function App() {
       .then((data) => setCatalog(data))
       .catch(() => setErrorMsg("Failed to connect to VaultLine API server."));
 
-    loadSalesReport(true);
+    loadSalesReport(false, false);
     initSession();
   }, []);
 
@@ -1318,7 +1340,7 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
                       class="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-slate-800/60 flex items-center gap-2 transition-colors"
                     >
                       <${Compass} class="w-3.5 h-3.5 text-emerald-400" strokeWidth=${1.5} />
-                      Landing Page (3D Home)
+                      Home
                     </a>
                     <button
                       onClick=${() => {
@@ -2133,8 +2155,8 @@ const formatCategory = (cat) => (cat ? cat.replace(/_/g, " ") : "General");
               }}
               onToggleLiveOnly=${(v) => {
                 setLiveOnlySales(v);
-                if (v) setIncludeLiveSales(true);
-                loadSalesReport(v ? true : includeLiveSales, v);
+                setIncludeLiveSales(v);
+                loadSalesReport(v, v);
               }}
               onRefresh=${() => loadSalesReport(includeLiveSales, liveOnlySales)}
               onTestBot=${(botName) => {
